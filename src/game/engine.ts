@@ -12,10 +12,14 @@ import {
   planTechResearchPath,
 } from '../data/techTree';
 import {
+  NPT_NON_NUCLEAR_SIGNATORIES,
   SCENARIOS,
   getDifficultyConfig,
   getUnitSpec,
   isHardcoreGeopolitics,
+  resolveCountryBlocForContinents,
+  resolveCountryBlocForPlanetaryWorlds,
+  resolveCountryBlocForWorldUnions,
 } from '../data/scenarios';
 import {
   ANCIENT_FAITH_DECISIONS,
@@ -29,6 +33,7 @@ import { generateAiOrdersAndActions, runAutoPilotCommand } from './ai';
 import {
   addUnits,
   computeCountrySummaries,
+  getNationalLawBonuses,
   getTotalUnits,
   resolveProvinceBattle,
   scaleUnits,
@@ -36,22 +41,32 @@ import {
   subtractUnits,
 } from './combat';
 import { buildWorldMapData, projectLonLat } from './mapGen';
+import { clampSandboxAreaKm2, formatAreaKm2 } from './format';
+import { getActiveModBonuses } from './mods';
+import { loc } from '../i18n/translations';
+import { createUniqueId } from './id';
 import type {
   AiAggressiveness,
+  AiSpeechBubble,
   AirliftOrderVisual,
   ArmyOrder,
   BattleEvent,
+  BlackOpType,
+  BreakingNewsItem,
   BudgetSliders,
   BuildingType,
   ChronicleEntry,
   CommanderRankId,
   CommodityId,
+  CommunityMod,
+  ContinentModelId,
   CountryState,
   CustomNationConfig,
   CustomScenarioConfig,
   CustomUnitBlueprint,
   CustomUnitCategory,
   DifficultyId,
+  FlagPattern,
   GameMode,
   GameNotification,
   GameState,
@@ -63,18 +78,24 @@ import type {
   MilitaryGeneral,
   MinisterRole,
   MissileStrikeVisual,
+  NationalLaws,
+  OrbitalExplosionVisual,
   PeaceTreatyDraft,
   PendingRandomEvent,
+  ProvinceScaleMode,
   ProvinceState,
   ReligionId,
   ScenarioId,
   StraitBlockadeId,
+  SupplyConvoyVisual,
   TechNodeId,
+  TradeLogEntry,
   UiMode,
   UnitBreakdown,
   UnitType,
   WeatherKind,
 } from './types';
+export type { BlackOpType };
 import {
   WEATHER_EFFECTS,
   computeProvinceTemperatureC,
@@ -83,6 +104,14 @@ import {
   getExtremeClimateAttrition,
   getSeasonFromMonth,
 } from './weather';
+
+export const DEFAULT_NATIONAL_LAWS: NationalLaws = {
+  conscription: 'volunteer',
+  economy: 'mixed',
+  trade: 'mercantile',
+  press: 'free_press',
+  spaceFunding: 'standard',
+};
 
 export const BUILDING_COSTS: Record<BuildingType, number> = {
   factory: 22,
@@ -112,6 +141,52 @@ export function getCommanderRankForLevel(level: number): CommanderRankId {
   return 'cadet';
 }
 
+function pushBreakingNews(
+  list: BreakingNewsItem[] | undefined,
+  category: BreakingNewsItem['category'],
+  headline: string,
+  state: Pick<GameState, 'year' | 'monthIndex'>,
+): BreakingNewsItem[] {
+  const item: BreakingNewsItem = {
+    id: createUniqueId('bnews'),
+    category,
+    headline,
+    year: state.year,
+    monthIndex: state.monthIndex,
+    createdAt: Date.now(),
+  };
+  return [item, ...(list ?? [])].slice(0, 12);
+}
+
+export function getWarAllTargetLabel(scenarioId: ScenarioId, lang: Language = 'en'): string {
+  if (scenarioId === 'planetary_worlds') {
+    if (lang === 'pl') return 'WSZYSTKIM Planetom';
+    if (lang === 'de') return 'ALLEN Planeten';
+    if (lang === 'fr') return 'TOUTES les Planètes';
+    if (lang === 'es') return 'TODOS los Planetas';
+    return 'ALL Planets';
+  }
+  if (scenarioId === 'battle_of_continents') {
+    if (lang === 'pl') return 'WSZYSTKIM Kontynentom';
+    if (lang === 'de') return 'ALLEN Kontinenten';
+    if (lang === 'fr') return 'TOUS les Continents';
+    if (lang === 'es') return 'TODOS los Continentes';
+    return 'ALL Continents';
+  }
+  if (scenarioId === 'world_unions') {
+    if (lang === 'pl') return 'WSZYSTKIM Uniom';
+    if (lang === 'de') return 'ALLEN Unionen';
+    if (lang === 'fr') return 'TOUTES les Unions';
+    if (lang === 'es') return 'TODAS las Uniones';
+    return 'ALL Unions';
+  }
+  if (lang === 'pl') return 'WSZYSTKIM Państwom';
+  if (lang === 'de') return 'ALLEN Ländern';
+  if (lang === 'fr') return 'TOUS les Pays';
+  if (lang === 'es') return 'TODOS los Países';
+  return 'ALL Countries';
+}
+
 export function grantCommanderXp(state: GameState, rawAmount: number, reason: string): GameState {
   if (rawAmount <= 0 || state.gameMode === 'bot_spectator') return state;
   const player = state.countries[state.playerCountryId];
@@ -122,7 +197,7 @@ export function grantCommanderXp(state: GameState, rawAmount: number, reason: st
   const nextRank = getCommanderRankForLevel(nextLevel);
   const now = Date.now();
   const popup = {
-    id: `xp_${now}_${Math.random().toString(36).slice(2, 6)}`,
+    id: createUniqueId('xp'),
     amount,
     reason,
     createdAt: now,
@@ -149,59 +224,64 @@ function triggerArticle5AndBreakPacts(
   const def = countries[defenderId];
   if (!agg || !def) return;
 
-  // Break all pacts and apply -25% stability penalty for treacherous aggression in hardcore geopolitics
-  if (isHardcoreGeopolitics(state.difficulty, state.uiMode)) {
+  const hardcore = isHardcoreGeopolitics(state.difficulty, state.uiMode);
+  const natoActive = state.natoArticle5Enabled !== false;
+  if (!hardcore && !natoActive) return;
+
+  if (hardcore) {
     agg.stability = Math.max(15, agg.stability - 25);
-    agg.relations = { ...agg.relations, [defenderId]: -100 };
-    def.relations = { ...def.relations, [aggressorId]: -100 };
+  }
+  agg.relations = { ...agg.relations, [defenderId]: -100 };
+  def.relations = { ...def.relations, [aggressorId]: -100 };
 
-    const calledAllies: string[] = [];
-    for (const allyId of def.allies) {
-      if (allyId === aggressorId || allyId === defenderId) continue;
-      const ally = countries[allyId];
-      if (!ally || ally.eliminated) continue;
-      if (!ally.atWarWith.includes(aggressorId)) {
-        ally.atWarWith = [...ally.atWarWith, aggressorId];
-      }
-      if (!agg.atWarWith.includes(allyId)) {
-        agg.atWarWith = [...agg.atWarWith, allyId];
-      }
-      ally.allies = ally.allies.filter((id) => id !== aggressorId);
-      agg.allies = agg.allies.filter((id) => id !== allyId);
-      const nextNapAlly = { ...ally.nonAggressionWith };
-      delete nextNapAlly[aggressorId];
-      ally.nonAggressionWith = nextNapAlly;
-      const nextNapAgg = { ...agg.nonAggressionWith };
-      delete nextNapAgg[allyId];
-      agg.nonAggressionWith = nextNapAgg;
-      calledAllies.push(ally.displayName);
-    }
+  if (!natoActive && !hardcore) return;
 
-    if (calledAllies.length > 0) {
-      const now = Date.now();
-      const msg =
-        lang === 'pl'
-          ? `Artykuł 5! Sojusznicy ${def.displayName} (${calledAllies.slice(0, 3).join(', ')}) przystąpili do wojny!`
-          : `Article 5 Collective Defense! ${def.displayName}'s allies (${calledAllies.slice(0, 3).join(', ')}) joined the war!`;
-      notifications.unshift({
-        id: `notif_art5_${now}`,
-        type: 'war',
-        title: lang === 'pl' ? 'Obrona Zbiorowa (Art. 5)' : 'Article 5 Coalition Activated',
-        message: msg,
-        createdAt: now,
-      });
-      chronicle.unshift({
-        id: `chr_art5_${state.totalDays}_${now}`,
-        turn: state.turn,
-        day: state.day,
-        year: state.year,
-        monthIndex: state.monthIndex,
-        type: 'war',
-        title: lang === 'pl' ? 'Sojusz Art. 5 Aktywowany' : 'Article 5 Collective Defense',
-        detail: msg,
-        countryIds: [aggressorId, defenderId],
-      });
+  const calledAllies: string[] = [];
+  for (const allyId of def.allies) {
+    if (allyId === aggressorId || allyId === defenderId) continue;
+    const ally = countries[allyId];
+    if (!ally || ally.eliminated) continue;
+    if (!ally.atWarWith.includes(aggressorId)) {
+      ally.atWarWith = [...ally.atWarWith, aggressorId];
     }
+    if (!agg.atWarWith.includes(allyId)) {
+      agg.atWarWith = [...agg.atWarWith, allyId];
+    }
+    ally.allies = ally.allies.filter((id) => id !== aggressorId);
+    agg.allies = agg.allies.filter((id) => id !== allyId);
+    const nextNapAlly = { ...ally.nonAggressionWith };
+    delete nextNapAlly[aggressorId];
+    ally.nonAggressionWith = nextNapAlly;
+    const nextNapAgg = { ...agg.nonAggressionWith };
+    delete nextNapAgg[allyId];
+    agg.nonAggressionWith = nextNapAgg;
+    calledAllies.push(ally.displayName);
+  }
+
+  if (calledAllies.length > 0) {
+    const now = Date.now();
+    const msg =
+      lang === 'pl'
+        ? `Artykuł 5! Sojusznicy ${def.displayName} (${calledAllies.slice(0, 3).join(', ')}) przystąpili do wojny!`
+        : `Article 5 Collective Defense! ${def.displayName}'s allies (${calledAllies.slice(0, 3).join(', ')}) joined the war!`;
+    notifications.unshift({
+      id: createUniqueId('notif_art5'),
+      type: 'war',
+      title: lang === 'pl' ? 'Obrona Zbiorowa (Art. 5)' : 'Article 5 Coalition Activated',
+      message: msg,
+      createdAt: now,
+    });
+    chronicle.unshift({
+      id: createUniqueId(`chr_art5_${state.totalDays}`),
+      turn: state.turn,
+      day: state.day,
+      year: state.year,
+      monthIndex: state.monthIndex,
+      type: 'war',
+      title: lang === 'pl' ? 'Sojusz Art. 5 Aktywowany' : 'Article 5 Collective Defense',
+      detail: msg,
+      countryIds: [aggressorId, defenderId],
+    });
   }
 }
 
@@ -432,7 +512,13 @@ export interface NewGameV4Options {
   aiAggressiveness?: AiAggressiveness;
   uiMode?: UiMode;
   peacefulStartEnabled?: boolean;
+  natoArticle5Enabled?: boolean;
   customNation?: CustomNationConfig | null;
+  activeMods?: CommunityMod[];
+  provinceScaleMode?: ProvinceScaleMode;
+  continentModelId?: ContinentModelId;
+  quietCornerAlerts?: boolean;
+  openingWarTargetId?: string;
 }
 
 export function createNewGame(
@@ -448,37 +534,106 @@ export function createNewGame(
     difficultyOrLang === 'pl' ||
     difficultyOrLang === 'en' ||
     difficultyOrLang === 'szl' ||
-    difficultyOrLang === 'csb';
+    difficultyOrLang === 'csb' ||
+    difficultyOrLang === 'de' ||
+    difficultyOrLang === 'uk' ||
+    difficultyOrLang === 'fr' ||
+    difficultyOrLang === 'es';
   const difficulty: DifficultyId = isLangArg ? 'normal' : difficultyOrLang;
   const lang: Language = isLangArg ? difficultyOrLang : langArg;
   const customNation = gameMode === 'player' ? v4Options?.customNation ?? null : null;
+  const aiAggressiveness: AiAggressiveness = v4Options?.aiAggressiveness ?? 'normal';
+  const uiMode: UiMode = v4Options?.uiMode ?? 'extended';
+  const peacefulStartEnabled = v4Options?.peacefulStartEnabled ?? true;
+  const natoArticle5Enabled = v4Options?.natoArticle5Enabled ?? true;
+  const provinceScaleMode: ProvinceScaleMode = v4Options?.provinceScaleMode ?? 'standard';
+  const continentModelId: ContinentModelId = v4Options?.continentModelId ?? '7_continents';
+  const quietCornerAlerts = v4Options?.quietCornerAlerts ?? true;
+  const openingWarTargetId = v4Options?.openingWarTargetId;
+
+  const mapData = buildWorldMapData();
+  const scenario = SCENARIOS[scenarioId];
+  const resolvedStartYear =
+    customScenario?.customStartYear !== undefined
+      ? Math.max(-5000, Math.min(999999, Math.round(customScenario.customStartYear)))
+      : scenario.startYear;
+  const diffConfig = getDifficultyConfig(difficulty);
+  const initialSeason = getSeasonFromMonth(scenario.startMonthIndex);
+
+  const resolveBlocForOrig = (origId: string, centroidX?: number) => {
+    if (scenarioId === 'world_unions') return resolveCountryBlocForWorldUnions(origId, centroidX);
+    if (scenarioId === 'battle_of_continents') return resolveCountryBlocForContinents(origId, continentModelId, centroidX);
+    if (scenarioId === 'planetary_worlds') return resolveCountryBlocForPlanetaryWorlds(origId);
+    return null;
+  };
+
+  const remappedPlayerBloc =
+    gameMode === 'player' && !customNation ? resolveBlocForOrig(playerCountryId) : null;
   const effectivePlayerId =
     gameMode === 'bot_spectator'
       ? '__SPECTATOR__'
       : customNation
       ? customNation.id
-      : playerCountryId;
-  const aiAggressiveness: AiAggressiveness = v4Options?.aiAggressiveness ?? 'normal';
-  const uiMode: UiMode = v4Options?.uiMode ?? 'extended';
-  const peacefulStartEnabled = v4Options?.peacefulStartEnabled ?? true;
-
-  const mapData = buildWorldMapData();
-  const scenario = SCENARIOS[scenarioId];
-  const diffConfig = getDifficultyConfig(difficulty);
-  const initialSeason = getSeasonFromMonth(scenario.startMonthIndex);
+      : remappedPlayerBloc?.targetCountryId ?? playerCountryId;
 
   const countries: Record<string, CountryState> = {};
   const provinces: Record<string, ProvinceState> = {};
+  const blocByTargetId: Record<string, NonNullable<ReturnType<typeof resolveBlocForOrig>>> = {};
+  for (const geom of mapData.provinces) {
+    const bloc = resolveBlocForOrig(geom.countryOrigId, geom.centroid[0]);
+    if (bloc && !blocByTargetId[bloc.targetCountryId]) {
+      blocByTargetId[bloc.targetCountryId] = bloc;
+    }
+  }
+  for (const id of Object.keys(mapData.countryMetas)) {
+    const bloc = resolveBlocForOrig(id);
+    if (bloc && !blocByTargetId[bloc.targetCountryId]) {
+      blocByTargetId[bloc.targetCountryId] = bloc;
+    }
+  }
+  const isBlocScenario =
+    scenarioId === 'world_unions' ||
+    scenarioId === 'battle_of_continents' ||
+    scenarioId === 'planetary_worlds';
 
-  const ownerForOrig = (origId: string): string => {
+  const ownerForOrig = (origId: string, centroidX?: number): string => {
+    const bloc = resolveBlocForOrig(origId, centroidX);
+    if (bloc) {
+      blocByTargetId[bloc.targetCountryId] = bloc;
+      return bloc.targetCountryId;
+    }
     return scenario.territoryTransfers?.[origId] ?? origId;
   };
 
+  const scaleArmyMult =
+    provinceScaleMode === 'small' ? 0.85 : provinceScaleMode === 'large' ? 1.25 : 1.0;
+  const scaleTreasuryMult =
+    provinceScaleMode === 'small' ? 0.82 : provinceScaleMode === 'large' ? 1.3 : 1.0;
+
   for (const [id, meta] of Object.entries(mapData.countryMetas)) {
-    const absorbed = Boolean(
-      scenario.territoryTransfers?.[id] && scenario.territoryTransfers[id] !== id,
-    );
-    const displayName = scenario.countryNameOverrides?.[id] ?? meta.name[lang];
+    const activeBloc = blocByTargetId[id];
+    const absorbed = isBlocScenario
+      ? !activeBloc
+      : Boolean(scenario.territoryTransfers?.[id] && scenario.territoryTransfers[id] !== id);
+    const isPolishUnion = scenarioId === 'ussr_vs_polish_union' && id === '616';
+    const isUssrSuper = scenarioId === 'ussr_vs_polish_union' && id === '643';
+    const displayName = activeBloc
+      ? loc(activeBloc.name, lang)
+      : isPolishUnion
+      ? lang === 'pl'
+        ? 'Królewski Związek Polski'
+        : lang === 'de'
+        ? 'Königliche Polnische Union'
+        : lang === 'fr'
+        ? 'Union Royale Polonaise'
+        : lang === 'es'
+        ? 'Unión Real Polaca'
+        : 'Royal Polish Union'
+      : isUssrSuper
+      ? lang === 'pl'
+        ? 'Związek Radziecki (ZSRR)'
+        : 'USSR (Soviet Union)'
+      : scenario.countryNameOverrides?.[id] ?? loc(meta.name, lang);
 
     const estArmy =
       (scenario.strengthOverrides?.[id] ??
@@ -496,21 +651,26 @@ export function createNewGame(
         ? Math.max(12, Math.round(rawTreasury * diffConfig.aiStartBudgetMult))
         : rawTreasury;
     const isWorldConquestPlayer = isPlayerNation && difficulty === 'world_conquest';
-    const finalStartTreasury = isWorldConquestPlayer ? Math.max(baseTreasury * 2.4, 240) : baseTreasury;
+    const finalStartTreasury = (isWorldConquestPlayer ? Math.max(baseTreasury * 2.4, 240) : baseTreasury) * scaleTreasuryMult * (activeBloc ? 1.8 : 1.0);
     const demo = getCountryDemographics(id);
 
     countries[id] = {
-      id,
-      name: meta.name,
+      id: activeBloc ? activeBloc.targetCountryId : id,
+      name: activeBloc ? activeBloc.name : meta.name,
       displayName,
-      capitalName: meta.provinceNames?.[0] ?? meta.name[lang],
-      color: meta.color,
-      flag: meta.flag,
+      capitalName: activeBloc ? activeBloc.capitalName : meta.provinceNames?.[0] ?? loc(meta.name, lang),
+      color: activeBloc ? activeBloc.color : meta.color,
+      flag: activeBloc
+        ? activeBloc.flag
+        : isPolishUnion
+        ? { type: 'h2', colors: ['#FFFFFF', '#DC2626'], emblemColor: '#C8A24A' }
+        : meta.flag,
       treasury: Math.round(finalStartTreasury),
-      manpower: Math.max(18000, Math.round(estArmy * (isWorldConquestPlayer ? 1.8 : 0.65))),
-      maxManpower: Math.max(40000, Math.round(estArmy * (isWorldConquestPlayer ? 3.0 : 1.8))),
-      researchPoints: isWorldConquestPlayer ? 75 : 25,
+      manpower: Math.max(18000, Math.round(estArmy * scaleArmyMult * (isWorldConquestPlayer ? 1.8 : 0.65) * (activeBloc ? 1.6 : 1.0))),
+      maxManpower: Math.max(40000, Math.round(estArmy * scaleArmyMult * (isWorldConquestPlayer ? 3.0 : 1.8) * (activeBloc ? 1.8 : 1.0))),
+      researchPoints: isWorldConquestPlayer ? 75 : scenarioId === '900099' ? 120 : 25,
       stability: isWorldConquestPlayer ? 100 : 92,
+      warExhaustion: 0,
       taxRate: 18,
       budgetSliders: {
         taxRate: 18,
@@ -519,18 +679,32 @@ export function createNewGame(
         researchSpending: 8,
         militarySpending: 100,
       },
+      laws: { ...DEFAULT_NATIONAL_LAWS },
       loans: [],
       movementPoints: isWorldConquestPlayer ? 16 : 8,
       maxMovementPoints: isWorldConquestPlayer ? 16 : 8,
       diplomacyPoints: isWorldConquestPlayer ? 8 : 5,
       maxDiplomacyPoints: isWorldConquestPlayer ? 8 : 5,
-      tech: isWorldConquestPlayer ? { military: 2, economy: 2, logistics: 3 } : { military: 0, economy: 0, logistics: 0 },
+      tech: isWorldConquestPlayer
+        ? { military: 2, economy: 2, logistics: 3 }
+        : scenarioId === '900099'
+        ? { military: 3, economy: 3, logistics: 3 }
+        : { military: 0, economy: 0, logistics: 0 },
       unlockedTechs: isWorldConquestPlayer ? ['log_supply'] : [],
       techQueue: [],
-      ideology: scenario.isModern ? 'democracy' : 'monarchy',
+      ideology: scenarioId === '900099' || scenarioId === '2077' ? 'technocracy' : scenario.isModern ? 'democracy' : 'monarchy',
       nextElectionDay: 360,
       cabinet: { defense: null, finance: null, science: null, intelligence: null },
-      stockpiles: { energy: 10, steel: 10, rare_earths: 4, grain: 14 },
+      stockpiles: {
+        energy: 10,
+        oil: 8,
+        gas: 8,
+        steel: 10,
+        uranium: 2,
+        lithium: 3,
+        rare_earths: 4,
+        grain: 14,
+      },
       nuclearWarheads: 0,
       orbitalShieldActive: false,
       goldenAgeDaysLeft: isWorldConquestPlayer ? 120 : 0,
@@ -559,6 +733,11 @@ export function createNewGame(
       unlockedLegacyPerks: [],
       reformedEmpireId: null,
       resurrectedFaithId: null,
+      unionId: activeBloc ? activeBloc.leaderId : isPolishUnion ? 'polish_union' : isUssrSuper ? 'ussr_super' : undefined,
+      unionName: activeBloc ? loc(activeBloc.name, lang) : (isPolishUnion || isUssrSuper) ? displayName : undefined,
+      leaderId: activeBloc?.leaderId,
+      nptSignatory: scenario.isModern && NPT_NON_NUCLEAR_SIGNATORIES.has(id),
+      nptWithdrawn: false,
     };
   }
 
@@ -577,6 +756,7 @@ export function createNewGame(
       maxManpower: 180000,
       researchPoints: 35,
       stability: 94,
+      warExhaustion: 0,
       taxRate: 18,
       budgetSliders: {
         taxRate: 18,
@@ -585,6 +765,7 @@ export function createNewGame(
         researchSpending: 8,
         militarySpending: 100,
       },
+      laws: { ...DEFAULT_NATIONAL_LAWS },
       loans: [],
       movementPoints: 10,
       maxMovementPoints: 10,
@@ -596,7 +777,16 @@ export function createNewGame(
       ideology: customNation.ideology,
       nextElectionDay: 360,
       cabinet: { defense: null, finance: null, science: null, intelligence: null },
-      stockpiles: { energy: 14, steel: 14, rare_earths: 6, grain: 18 },
+      stockpiles: {
+        energy: 14,
+        oil: 12,
+        gas: 12,
+        steel: 14,
+        uranium: 4,
+        lithium: 5,
+        rare_earths: 6,
+        grain: 18,
+      },
       nuclearWarheads: 0,
       orbitalShieldActive: false,
       goldenAgeDaysLeft: 0,
@@ -632,7 +822,7 @@ export function createNewGame(
 
   const provsByOwner: Record<string, typeof mapData.provinces> = {};
   for (const geom of mapData.provinces) {
-    const baseOwner = ownerForOrig(geom.countryOrigId);
+    const baseOwner = ownerForOrig(geom.countryOrigId, geom.centroid[0]);
     const finalOwner =
       customNation && customProvSet.has(geom.id)
         ? customNation.id
@@ -646,7 +836,7 @@ export function createNewGame(
 
   for (const geom of mapData.provinces) {
     const meta = mapData.countryMetas[geom.countryOrigId];
-    const baseOwner = ownerForOrig(geom.countryOrigId);
+    const baseOwner = ownerForOrig(geom.countryOrigId, geom.centroid[0]);
     const ownerId =
       customNation && customProvSet.has(geom.id)
         ? customNation.id
@@ -658,11 +848,20 @@ export function createNewGame(
     if (countries[ownerId]) countries[ownerId].eliminated = false;
 
     const baselineArmy =
-      customNation && ownerId === customNation.id
+      (customNation && ownerId === customNation.id
         ? Math.max(45000, customNation.provinceIds.length * 16000)
         : (scenario.strengthOverrides?.[ownerId] ??
             Math.round((ownerMeta.startingArmy2026 ?? 15000) * scenario.armyScale)) *
-          (customScenario?.armyMultipliers?.[ownerId] ?? 1);
+          (customScenario?.armyMultipliers?.[ownerId] ?? 1)) *
+      (provinceScaleMode === 'small'
+        ? ownerId === effectivePlayerId
+          ? 0.85
+          : 1.25
+        : provinceScaleMode === 'large'
+        ? ownerId === effectivePlayerId
+          ? 1.3
+          : 0.8
+        : 1.0);
 
     const provWeight = isCapital ? 1.35 : 0.9;
     const totalWeight =
@@ -670,7 +869,24 @@ export function createNewGame(
     const provArmy = Math.max(1000, Math.round((baselineArmy * provWeight) / totalWeight));
 
     const units: UnitBreakdown = {};
-    if (scenario.isModern) {
+    if (scenarioId === '900099') {
+      units.infantry = Math.round(provArmy * 0.42);
+      units.tanks = Math.round(provArmy * 0.16);
+      units.rocket_artillery = Math.round(provArmy * 0.1);
+      units.anti_air = Math.round(provArmy * 0.08);
+      units.aviation = Math.round(provArmy * 0.06);
+      units.orbital_mech = Math.round(provArmy * 0.12);
+      units.antimatter_lance = Math.max(
+        0,
+        provArmy -
+          (units.infantry +
+            units.tanks +
+            units.rocket_artillery +
+            units.anti_air +
+            units.aviation +
+            units.orbital_mech),
+      );
+    } else if (scenario.isModern) {
       units.infantry = Math.round(provArmy * 0.56);
       units.tanks = Math.round(provArmy * 0.18);
       units.rocket_artillery = Math.round(provArmy * 0.11);
@@ -690,7 +906,8 @@ export function createNewGame(
     }
 
     const ownerProvCount = Math.max(1, ownerProvs.length);
-    const baseCountryIncome = 15.0 + (ownerMeta.gdpFactor ?? 1) * 6.5;
+    const ecoScale = provinceScaleMode === 'small' ? 0.88 : provinceScaleMode === 'large' ? 1.28 : 1.0;
+    const baseCountryIncome = (15.0 + (ownerMeta.gdpFactor ?? 1) * 6.5) * ecoScale;
     const provEconomy = Number((baseCountryIncome / ownerProvCount).toFixed(2));
     const provArea = geom.explicitAreaKm2
       ? geom.explicitAreaKm2
@@ -724,15 +941,25 @@ export function createNewGame(
           }
         : getCountryDemographics(geom.countryOrigId);
 
+    const planetaryBloc = scenarioId === 'planetary_worlds' ? blocByTargetId[ownerId] : undefined;
+    const ownerProvIdx = Math.max(0, ownerProvs.indexOf(geom));
+    const resolvedProvName = planetaryBloc
+      ? `${loc(planetaryBloc.name, lang).split('(')[0].trim()} · S${ownerProvIdx + 1}`
+      : geom.name;
+
     const resolvedCapitalCity =
       customNation && ownerId === customNation.id && isCapital
         ? customNation.capitalName
-        : geom.capitalCity ?? (isCapital ? meta.provinceNames?.[0] ?? ownerMeta.name[lang] : undefined);
+        : planetaryBloc
+        ? isCapital
+          ? planetaryBloc.capitalName
+          : undefined
+        : geom.capitalCity ?? (isCapital ? meta.provinceNames?.[0] ?? loc(ownerMeta.name, lang) : undefined);
 
     provinces[geom.id] = {
       id: geom.id,
       countryOrigId: geom.countryOrigId,
-      name: geom.name,
+      name: resolvedProvName,
       capitalCity: resolvedCapitalCity,
       ownerId,
       originalCountryId: geom.countryOrigId,
@@ -758,6 +985,22 @@ export function createNewGame(
       nuclearDevastation: 0,
       graffitiTag: null,
     };
+  }
+
+  // Link all planetary bloc capitals mutually for interplanetary fleet marches in planetary_worlds
+  if (scenarioId === 'planetary_worlds') {
+    const planetCapitalIds = Object.values(provinces)
+      .filter((p) => p.isCapital)
+      .map((p) => p.id);
+    for (const srcId of planetCapitalIds) {
+      const p = provinces[srcId];
+      if (!p) continue;
+      for (const dstId of planetCapitalIds) {
+        if (dstId !== srcId && !p.seaNeighbors.includes(dstId)) {
+          p.seaNeighbors.push(dstId);
+        }
+      }
+    }
   }
 
   // Eliminate any country left with 0 provinces after custom scenario/nation transfers
@@ -807,7 +1050,9 @@ export function createNewGame(
       !customScenario &&
       peacefulStartEnabled &&
       gameMode === 'player' &&
-      (a === effectivePlayerId || b === effectivePlayerId)
+      (a === effectivePlayerId || b === effectivePlayerId) &&
+      openingWarTargetId !== a &&
+      openingWarTargetId !== b
     ) {
       continue;
     }
@@ -819,17 +1064,42 @@ export function createNewGame(
     }
   }
 
+  for (const [a, b, relVal] of scenario.initialFriendlyRelations ?? []) {
+    if (countries[a] && countries[b] && !countries[a].eliminated && !countries[b].eliminated) {
+      countries[a].relations[b] = relVal;
+      countries[b].relations[a] = relVal;
+    }
+  }
+
+  if (
+    gameMode === 'player' &&
+    openingWarTargetId &&
+    openingWarTargetId !== effectivePlayerId &&
+    countries[effectivePlayerId] &&
+    countries[openingWarTargetId] &&
+    !countries[openingWarTargetId].eliminated
+  ) {
+    const pc = countries[effectivePlayerId];
+    const tc = countries[openingWarTargetId];
+    pc.allies = pc.allies.filter((id) => id !== tc.id);
+    tc.allies = tc.allies.filter((id) => id !== pc.id);
+    if (!pc.atWarWith.includes(tc.id)) pc.atWarWith.push(tc.id);
+    if (!tc.atWarWith.includes(pc.id)) tc.atWarWith.push(pc.id);
+    pc.relations[tc.id] = -100;
+    tc.relations[pc.id] = -100;
+  }
+
   const startChronicle: ChronicleEntry = {
     id: `chr_init_${scenarioId}`,
     turn: 1,
     day: 1,
-    year: scenario.startYear,
+    year: resolvedStartYear,
     monthIndex: scenario.startMonthIndex,
     type: 'event',
     title:
       lang === 'pl'
-        ? `Początek epoki ${scenario.startYear}`
-        : `Epoch ${scenario.startYear} Begins`,
+        ? `Początek epoki ${resolvedStartYear}`
+        : `Epoch ${resolvedStartYear} Begins`,
     detail:
       gameMode === 'bot_spectator'
         ? lang === 'pl'
@@ -841,28 +1111,93 @@ export function createNewGame(
     countryIds: gameMode === 'player' ? [effectivePlayerId] : [],
   };
 
+  // VERSION 7.0: No-Oceans land bridges & Global Hegemony preset handling
+  const modBonusesInit = getActiveModBonuses(v4Options?.activeMods);
+  const isNoOceansActive = scenarioId === 'no_oceans' || modBonusesInit.mapPreset === 'no_oceans';
+  if (isNoOceansActive) {
+    for (const p of Object.values(provinces)) {
+      if (p.seaNeighbors.length > 0) {
+        const merged = new Set([...p.neighbors, ...p.seaNeighbors]);
+        p.neighbors = Array.from(merged);
+      }
+    }
+  }
+
+  if (scenarioId === 'global_hegemony' && gameMode === 'player' && countries[effectivePlayerId]) {
+    let keptMainCap = false;
+    for (const p of Object.values(provinces)) {
+      const wasCap = p.isCapital;
+      if (p.ownerId === effectivePlayerId && wasCap && !keptMainCap) {
+        keptMainCap = true;
+        p.isCapital = true;
+        p.isRegionalCapital = false;
+      } else if (wasCap) {
+        p.isCapital = false;
+        p.isRegionalCapital = true;
+      }
+      p.ownerId = effectivePlayerId;
+      p.assimilated = true;
+      p.assimilationProgress = 100;
+    }
+    if (!keptMainCap) {
+      const firstPlayerProv = Object.values(provinces)[0];
+      if (firstPlayerProv) {
+        firstPlayerProv.isCapital = true;
+        firstPlayerProv.isRegionalCapital = false;
+      }
+    }
+    for (const c of Object.values(countries)) {
+      c.eliminated = c.id !== effectivePlayerId;
+      c.atWarWith = [];
+    }
+  }
+
+  // Track mainCapitalProvinceId and initialize Supply Network
+  for (const p of Object.values(provinces)) {
+    if (p.isCapital && countries[p.ownerId] && !countries[p.ownerId].mainCapitalProvinceId) {
+      countries[p.ownerId].mainCapitalProvinceId = p.id;
+    }
+  }
+  for (const c of Object.values(countries)) {
+    if (!c.mainCapitalProvinceId && !c.eliminated) {
+      const firstProv = Object.values(provinces).find((p) => p.ownerId === c.id);
+      if (firstProv) {
+        firstProv.isCapital = true;
+        c.mainCapitalProvinceId = firstProv.id;
+      }
+    }
+  }
+  recomputeSupplyNetwork(provinces);
+
   const waterAlerts = generateWaterAlerts(provinces, initialSeason, 1);
   const initialOwnersSnapshot: Record<string, string> = {};
   for (const p of Object.values(provinces)) initialOwnersSnapshot[p.id] = p.ownerId;
 
-  const initialState: GameState = {
+  const autoPilotByDefault =
+    gameMode === 'player' && (difficulty === 'auto_pilot' || difficulty === 'world_conquest');
+
+  let initialState: GameState = {
     gameMode,
     scenarioId,
     difficulty,
     aiAggressiveness,
     uiMode,
+    provinceScaleMode,
+    continentModelId,
+    quietCornerAlerts,
     peacefulStartEnabled,
-    eternalEmpireMode: false,
-    autoPilotEnabled: gameMode === 'player' && difficulty === 'auto_pilot',
+    natoArticle5Enabled,
+    eternalEmpireMode: scenarioId === 'global_hegemony',
+    autoPilotEnabled: autoPilotByDefault,
     autoPilotLastAirliftAt: 0,
-    autoPilotNextAirliftAt: gameMode === 'player' && difficulty === 'auto_pilot' ? Date.now() + 5000 : 0,
+    autoPilotNextAirliftAt: autoPilotByDefault ? Date.now() + 5000 : 0,
     comebackTriggeredCount: 0,
     lastComebackDay: -100,
     turn: 1,
     totalDays: 1,
     day: 1,
     monthIndex: scenario.startMonthIndex,
-    year: scenario.startYear,
+    year: resolvedStartYear,
     season: initialSeason,
     simPaused: gameMode === 'player',
     simSpeed: 1,
@@ -895,12 +1230,27 @@ export function createNewGame(
     },
     globalMarket: {
       prices: { ...COMMODITY_BASE_PRICES },
-      trends: { energy: 'flat', steel: 'flat', rare_earths: 'up', grain: 'flat' },
+      trends: {
+        energy: 'flat',
+        oil: 'up',
+        gas: 'flat',
+        steel: 'flat',
+        uranium: 'up',
+        lithium: 'up',
+        rare_earths: 'up',
+        grain: 'flat',
+      },
     },
+    tradeLog: [],
+    aiSpeechBubbles: [],
+    convoyVisuals: [],
+    orbitalExplosions: [],
+    provinceBattleHeat: {},
+    romaniaConvoyUsed: false,
     timelapseSnapshots: [
       {
         totalDays: 1,
-        year: scenario.startYear,
+        year: resolvedStartYear,
         monthIndex: scenario.startMonthIndex,
         owners: initialOwnersSnapshot,
       },
@@ -909,17 +1259,91 @@ export function createNewGame(
     pendingEvent: null,
     pendingWarPrompt: null,
     notifications: [],
+    breakingNews: [],
     outcome: 'ongoing',
     peakAreaKm2: 0,
     warsWon: 0,
     battlesFought: 0,
     customNation,
+    activeMods: v4Options?.activeMods ?? [],
   };
+
+  for (const mod of v4Options?.activeMods ?? []) {
+    if (mod.status === 'approved' && mod.enabled && mod.customCountries) {
+      for (const seed of mod.customCountries) {
+        const injected = addSandboxCountryToState(initialState, seed, lang);
+        initialState = injected.state;
+      }
+    }
+  }
 
   const summaries = computeCountrySummaries(initialState);
   initialState.peakAreaKm2 = summaries[effectivePlayerId]?.areaKm2 ?? 0;
 
   return initialState;
+}
+
+export function recomputeSupplyNetwork(provinces: Record<string, ProvinceState>): void {
+  const byOwner: Record<string, ProvinceState[]> = {};
+  for (const p of Object.values(provinces)) {
+    if (!byOwner[p.ownerId]) byOwner[p.ownerId] = [];
+    byOwner[p.ownerId].push(p);
+  }
+
+  for (const list of Object.values(byOwner)) {
+    const ownedSet = new Set(list.map((p) => p.id));
+    const hasOwnedPort = list.some((p) => p.buildings.includes('port') || p.isCapital);
+    const queue: string[] = [];
+    const visited = new Set<string>();
+
+    for (const p of list) {
+      if (
+        p.isCapital ||
+        p.isRegionalCapital ||
+        p.buildings.includes('port') ||
+        p.buildings.includes('airbase')
+      ) {
+        visited.add(p.id);
+        queue.push(p.id);
+      }
+    }
+
+    if (queue.length === 0 && list.length > 0) {
+      visited.add(list[0].id);
+      queue.push(list[0].id);
+    }
+
+    let head = 0;
+    while (head < queue.length) {
+      const curId = queue[head++];
+      const cur = provinces[curId];
+      if (!cur) continue;
+      for (const nId of cur.neighbors) {
+        if (ownedSet.has(nId) && !visited.has(nId)) {
+          visited.add(nId);
+          queue.push(nId);
+        }
+      }
+      if (hasOwnedPort && (cur.buildings.includes('port') || cur.isCapital || cur.isRegionalCapital)) {
+        for (const sId of cur.seaNeighbors) {
+          if (ownedSet.has(sId) && !visited.has(sId)) {
+            visited.add(sId);
+            queue.push(sId);
+          }
+        }
+      }
+    }
+
+    for (const p of list) {
+      if (visited.has(p.id)) {
+        p.supplied = true;
+        p.encircledDays = 0;
+      } else {
+        p.supplied = false;
+        p.encircledDays = (p.encircledDays ?? 0) + 1;
+      }
+    }
+  }
 }
 
 export function getRecruitCost(
@@ -946,8 +1370,8 @@ export function recruitUnits(
   if (!prov || prov.ownerId !== state.playerCountryId) {
     return { state, error: 'Province is not under your command.' };
   }
-  if (unitType === 'naval_fleet' && prov.seaNeighbors.length === 0 && !prov.buildings.includes('port')) {
-    return { state, error: 'Naval Fleets require a coastal province or Port.' };
+  if ((unitType === 'naval_fleet' || unitType === 'nuclear_submarines') && prov.seaNeighbors.length === 0 && !prov.buildings.includes('port')) {
+    return { state, error: 'Naval Fleets & Nuclear Submarines require a coastal province or Port.' };
   }
   if (unitType === 'armored_train' && !prov.buildings.includes('railway')) {
     return { state, error: 'Armored Trains require a Strategic Railway in this province.' };
@@ -986,7 +1410,7 @@ export function recruitUnits(
 
   const now = Date.now();
   const pulse: MapPulseEvent = {
-    id: `pulse_rec_${now}_${prov.id}`,
+    id: createUniqueId('pulse_rec'),
     kind: 'recruit',
     centroid: prov.centroid,
     color: '#22C55E',
@@ -1042,6 +1466,17 @@ export function constructBuilding(
     return { state, error: 'Not enough Movement Points (MP).' };
   }
 
+  const nextProvs: Record<string, ProvinceState> = {
+    ...state.provinces,
+    [prov.id]: {
+      ...prov,
+      buildings: [...prov.buildings, buildingType],
+    },
+  };
+  if (buildingType === 'port' || buildingType === 'airbase') {
+    recomputeSupplyNetwork(nextProvs);
+  }
+
   return {
     state: grantCommanderXp(
       {
@@ -1054,13 +1489,7 @@ export function constructBuilding(
             movementPoints: country.movementPoints - 1,
           },
         },
-        provinces: {
-          ...state.provinces,
-          [prov.id]: {
-            ...prov,
-            buildings: [...prov.buildings, buildingType],
-          },
-        },
+        provinces: nextProvs,
       },
       10,
       `Constructed ${buildingType}`,
@@ -1142,7 +1571,7 @@ export function takeBankLoan(
   const turns = 10;
   const perTurnPayment = Number((totalRepay / turns).toFixed(1));
   const newLoan: LoanRecord = {
-    id: `loan_${state.totalDays}_${Date.now()}`,
+    id: createUniqueId(`loan_${state.totalDays}`),
     principal,
     remainingTotal: totalRepay,
     perTurnPayment,
@@ -1207,7 +1636,7 @@ export function deploySpy(
   if (player.diplomacyPoints < 1) {
     return { state, error: 'Not enough Diplomacy Points (DP).' };
   }
-  const targetLabel = target.displayName || target.name[lang];
+  const targetLabel = target.displayName || loc(target.name, lang);
   const now = Date.now();
   return {
     state: grantCommanderXp(
@@ -1227,7 +1656,7 @@ export function deploySpy(
         },
         notifications: [
           {
-            id: `notif_spy_${now}`,
+            id: createUniqueId('notif_spy'),
             type: 'intel' as const,
             title: lang === 'pl' ? 'Szpieg wysłany' : 'Spy Network Active',
             message:
@@ -1245,8 +1674,6 @@ export function deploySpy(
   };
 }
 
-export type BlackOpType = 'sabotage' | 'foment_rebels' | 'steal_tech' | 'graffiti_vandalism';
-
 export function executeBlackOp(
   state: GameState,
   targetCountryId: string,
@@ -1255,15 +1682,30 @@ export function executeBlackOp(
   options?: { targetProvinceId?: string; customSlogan?: string },
 ): { state: GameState; error?: string } {
   const player = state.countries[state.playerCountryId];
+  if (!player) return { state, error: 'Invalid player nation.' };
+
   const target = state.countries[targetCountryId];
-  if (!player || !target || target.id === player.id || target.eliminated) {
+  const isSelfCounterIntel = op === 'counter_intelligence';
+  if (!isSelfCounterIntel && (!target || target.id === player.id || target.eliminated)) {
     return { state, error: 'Invalid target nation.' };
   }
-  const cost = op === 'steal_tech' ? 24 : op === 'graffiti_vandalism' ? 14 : 18;
+
+  const cost =
+    op === 'coup'
+      ? 26
+      : op === 'steal_tech'
+      ? 24
+      : op === 'bribe_general'
+      ? 20
+      : op === 'graffiti_vandalism' || op === 'counter_intelligence'
+      ? 14
+      : 18;
   if (player.treasury < cost) return { state, error: `Black Op requires ${cost} PLN.` };
   if (player.diplomacyPoints < 1) return { state, error: 'Requires 1 Diplomacy Point (DP).' };
 
-  const targetProvs = Object.values(state.provinces).filter((p) => p.ownerId === target.id);
+  const targetProvs = isSelfCounterIntel
+    ? Object.values(state.provinces).filter((p) => p.ownerId === player.id)
+    : Object.values(state.provinces).filter((p) => p.ownerId === target!.id);
   if (targetProvs.length === 0) return { state, error: 'Target has no provinces.' };
 
   const nextCountries = { ...state.countries };
@@ -1271,10 +1713,79 @@ export function executeBlackOp(
   const nextPulses = [...(state.mapPulses ?? [])];
   const nextGraffiti = [...(state.graffitiVisuals ?? [])];
   const nextChronicle = [...state.chronicle];
+  let nextBreaking = state.breakingNews ?? [];
   const now = Date.now();
   let message = '';
 
-  if (op === 'sabotage') {
+  if (op === 'counter_intelligence') {
+    let cleanedTags = 0;
+    for (const p of targetProvs) {
+      if (p.graffitiTag) {
+        nextProvs[p.id] = { ...p, graffitiTag: null, happiness: Math.min(100, (p.happiness ?? 80) + 5) };
+        cleanedTags += 1;
+      }
+    }
+    const homeCap = targetProvs.find((p) => p.isCapital) ?? targetProvs[0];
+    nextCountries[player.id] = {
+      ...player,
+      spiedUntil: 0,
+      stability: Math.min(100, player.stability + 4),
+    };
+    message =
+      lang === 'pl'
+        ? `KTO: ${player.displayName} • GDZIE: ${homeCap.name} • DLACZEGO: Kontrwywiad rozbił obce siatki szpiegowskie (+4% stab., usunięto ${cleanedTags} graffiti).`
+        : `WHO: ${player.displayName} • WHERE: ${homeCap.name} • WHY: Counter-intelligence purged hostile spy rings (+4% stability, cleared ${cleanedTags} graffiti tags).`;
+    nextChronicle.unshift({
+      id: createUniqueId(`chr_cintel_${state.totalDays}`),
+      turn: state.turn,
+      day: state.day,
+      year: state.year,
+      monthIndex: state.monthIndex,
+      type: 'event',
+      title: lang === 'pl' ? 'Kontrwywiad: Czystka Agentów' : 'Counter-Intelligence Sweep',
+      detail: message,
+      countryIds: [player.id],
+    });
+  } else if (op === 'bribe_general' && target) {
+    const targetProv =
+      (options?.targetProvinceId && nextProvs[options.targetProvinceId]?.ownerId === target.id
+        ? nextProvs[options.targetProvinceId]
+        : undefined) ??
+      targetProvs.find((p) => p.isCapital) ??
+      targetProvs[0];
+    nextProvs[targetProv.id] = {
+      ...targetProv,
+      units: scaleUnits(targetProv.units, 0.8),
+    };
+    nextCountries[target.id] = {
+      ...target,
+      stability: Math.max(15, target.stability - 6),
+      spiedUntil: Math.max(target.spiedUntil, state.turn + 4),
+    };
+    nextPulses.unshift({
+      id: createUniqueId('pulse_bribe'),
+      kind: 'battle',
+      centroid: targetProv.centroid,
+      color: '#FBBF24',
+      label: 'BRIBED',
+      createdAt: now,
+    });
+    message =
+      lang === 'pl'
+        ? `KTO: ${player.displayName} • GDZIE: ${targetProv.name} (${target.displayName}) • DLACZEGO: Przekupstwo dowódców (-20% garnizonu, ujawniono pozycje na 4 m-ce).`
+        : `WHO: ${player.displayName} • WHERE: ${targetProv.name} (${target.displayName}) • WHY: Bribed garrison commanders (-20% garrison, intel exposed for 4 mo).`;
+    nextChronicle.unshift({
+      id: createUniqueId(`chr_bribe_${state.totalDays}`),
+      turn: state.turn,
+      day: state.day,
+      year: state.year,
+      monthIndex: state.monthIndex,
+      type: 'event',
+      title: lang === 'pl' ? 'Przekupstwo Generała' : 'General Bribed',
+      detail: message,
+      countryIds: [player.id, target.id],
+    });
+  } else if (op === 'sabotage' && target) {
     const p = targetProvs[0];
     nextProvs[p.id] = {
       ...p,
@@ -1285,7 +1796,7 @@ export function executeBlackOp(
       lang === 'pl'
         ? `Sabotaż w ${p.name} zniszczył umocnienia i 12% garnizonu.`
         : `Covert sabotage in ${p.name} disabled fortifications and weakened garrison by 12%.`;
-  } else if (op === 'foment_rebels') {
+  } else if (op === 'foment_rebels' && target) {
     nextCountries[target.id] = {
       ...target,
       stability: Math.max(15, target.stability - 14),
@@ -1296,7 +1807,76 @@ export function executeBlackOp(
       lang === 'pl'
         ? `Powstanie w ${p.name}: stabilność ${target.displayName} spadła o 14%.`
         : `Insurgency sparked in ${p.name}: ${target.displayName} stability dropped -14%.`;
-  } else if (op === 'graffiti_vandalism') {
+  } else if (op === 'coup' && target) {
+    const capProv = targetProvs.find((p) => p.isCapital) ?? targetProvs[0];
+    const coupRegimeNames = [
+      'Marshal Viktor Krawczyk',
+      'Director Elena Vance',
+      'Generalisimo Mateo Silva',
+      'Chancellor Henrik Lindqvist',
+      'Archon Darius Vane',
+    ];
+    const idx = (state.totalDays + target.id.charCodeAt(0) + targetProvs.length) % coupRegimeNames.length;
+    const newLeaderName = coupRegimeNames[idx];
+    const newTitle =
+      state.scenarioId === 'planetary_worlds'
+        ? lang === 'pl'
+          ? 'Regent Junty Orbitalnej'
+          : 'Orbital Junta Regent'
+        : target.ideology === 'democracy'
+        ? lang === 'pl'
+          ? 'Szef Tymczasowej Rady Wojskowej'
+          : 'Provisional Junta Chairman'
+        : lang === 'pl'
+        ? 'Kanclerz Odrodzenia'
+        : 'Provisional Chancellor';
+    const nextIdeology: IdeologyId =
+      target.ideology === 'democracy' ? 'autocracy' : 'democracy';
+    nextCountries[target.id] = {
+      ...target,
+      leaderId: 'coup_regime',
+      customPresidentName: newLeaderName,
+      customPresidentTitle: newTitle,
+      customPresidentPortraitUrl: undefined,
+      ideology: nextIdeology,
+      stability: Math.max(20, target.stability - 16),
+      relations: {
+        ...target.relations,
+        [player.id]: Math.min(100, (target.relations?.[player.id] ?? 0) + 35),
+      },
+    };
+    nextPulses.unshift({
+      id: createUniqueId('pulse_coup'),
+      kind: 'battle',
+      centroid: capProv.centroid,
+      color: '#EF4444',
+      label: lang === 'pl' ? 'PRZEWRÓT!' : 'COUP!',
+      createdAt: now,
+    });
+    message =
+      lang === 'pl'
+        ? `Przewrót pałacowy w ${target.displayName}! ${newLeaderName} (${newTitle}) przejął władzę i ocieplił relacje (+35).`
+        : `Political Coup in ${target.displayName}! ${newLeaderName} (${newTitle}) seized power (+35 relations, -16% target stability).`;
+    nextChronicle.unshift({
+      id: createUniqueId(`chr_coup_${state.totalDays}`),
+      turn: state.turn,
+      day: state.day,
+      year: state.year,
+      monthIndex: state.monthIndex,
+      type: 'event',
+      title: lang === 'pl' ? 'Przewrót Polityczny!' : 'Political Coup Executed!',
+      detail: `${player.displayName} → ${target.displayName}: ${newLeaderName} (${newTitle})`,
+      countryIds: [player.id, target.id],
+    });
+    nextBreaking = pushBreakingNews(
+      nextBreaking,
+      'coup',
+      lang === 'pl'
+        ? `PRZEWRÓT W ${target.displayName.toUpperCase()}: ${newLeaderName} przejął rządy!`
+        : `REGIME CHANGE IN ${target.displayName.toUpperCase()}: ${newLeaderName} seizes power!`,
+      state,
+    );
+  } else if (op === 'graffiti_vandalism' && target) {
     const capProv =
       (options?.targetProvinceId && nextProvs[options.targetProvinceId]?.ownerId === target.id
         ? nextProvs[options.targetProvinceId]
@@ -1321,7 +1901,7 @@ export function executeBlackOp(
       relations: { ...target.relations, [player.id]: Math.max(-100, curRel - 25) },
     };
     nextGraffiti.unshift({
-      id: `graf_${now}_${capProv.id}`,
+      id: createUniqueId(`graf_${capProv.id}`),
       provinceId: capProv.id,
       cityName,
       attackerId: player.id,
@@ -1330,7 +1910,7 @@ export function executeBlackOp(
       createdAt: now,
     });
     nextPulses.unshift({
-      id: `pulse_graf_${now}`,
+      id: createUniqueId('pulse_graf'),
       kind: 'graffiti',
       centroid: capProv.centroid,
       color: player.color,
@@ -1342,7 +1922,7 @@ export function executeBlackOp(
         ? `Tajna ekipa zostawiła napis „${slogan}” na murach w ${cityName} (-8% Stabilności ${target.displayName})!`
         : `Covert operatives painted "${slogan}" across ${cityName} walls (-8% ${target.displayName} Stability)!`;
     nextChronicle.unshift({
-      id: `chr_graf_${state.totalDays}_${now}`,
+      id: createUniqueId(`chr_graf_${state.totalDays}`),
       turn: state.turn,
       day: state.day,
       year: state.year,
@@ -1378,15 +1958,28 @@ export function executeBlackOp(
         mapPulses: nextPulses.slice(0, 14),
         graffitiVisuals: nextGraffiti.slice(0, 16),
         chronicle: nextChronicle.slice(0, 120),
+        breakingNews: nextBreaking,
         notifications: [
           {
-            id: `notif_blackop_${now}`,
+            id: createUniqueId('notif_blackop'),
             type: 'intel' as const,
             title:
-              op === 'graffiti_vandalism'
+              op === 'coup'
+                ? lang === 'pl'
+                  ? 'Przewrót Polityczny!'
+                  : 'Political Coup Success!'
+                : op === 'graffiti_vandalism'
                 ? lang === 'pl'
                   ? 'Operacja Graffiti!'
                   : 'Covert Graffiti Strike!'
+                : op === 'counter_intelligence'
+                ? lang === 'pl'
+                  ? 'Kontrwywiad Aktywny'
+                  : 'Counter-Intelligence Sweep'
+                : op === 'bribe_general'
+                ? lang === 'pl'
+                  ? 'Przekupstwo Dowództwa'
+                  : 'Commander Bribed'
                 : lang === 'pl'
                 ? 'Operacja Specjalna'
                 : 'Black Ops Executed',
@@ -1396,8 +1989,8 @@ export function executeBlackOp(
           ...state.notifications,
         ].slice(0, 10),
       },
-      op === 'graffiti_vandalism' ? 22 : 18,
-      op === 'graffiti_vandalism' ? 'Covert Graffiti Raid' : 'Black Op Executed',
+      op === 'coup' ? 35 : op === 'graffiti_vandalism' ? 22 : 18,
+      op === 'coup' ? 'Political Coup' : op === 'graffiti_vandalism' ? 'Covert Graffiti Raid' : `Black Op (${op})`,
     ),
   };
 }
@@ -1434,6 +2027,18 @@ export function issueArmyOrder(
   const isSameOwner = to.ownerId === state.playerCountryId;
   const hasMilitaryAccess = player.militaryAccessWith.includes(to.ownerId);
 
+  if (!isSameOwner && !hasMilitaryAccess && player.allies.includes(to.ownerId)) {
+    return {
+      state,
+      error: 'Allied Peace Lock: Break Alliance first before attacking an ally!',
+    };
+  }
+  if (!isSameOwner && !hasMilitaryAccess && (player.truceWith?.[to.ownerId] ?? 0) > 0) {
+    return {
+      state,
+      error: `Truce active (${player.truceWith[to.ownerId]} mo remaining)!`,
+    };
+  }
   if (!isSameOwner && !hasMilitaryAccess && player.nonAggressionWith[to.ownerId]) {
     return {
       state,
@@ -1496,7 +2101,7 @@ export function issueArmyOrder(
         nextNotifications,
       );
       nextChronicle.unshift({
-        id: `chr_war_ord_${state.totalDays}_${Date.now()}`,
+        id: createUniqueId(`chr_war_ord_${state.totalDays}`),
         turn: state.turn,
         day: state.day,
         year: state.year,
@@ -1515,7 +2120,7 @@ export function issueArmyOrder(
   }
 
   const order: ArmyOrder = {
-    id: `ord_${state.totalDays}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    id: createUniqueId(`ord_${state.totalDays}`),
     countryId: state.playerCountryId,
     fromProvinceId,
     toProvinceId,
@@ -1643,7 +2248,11 @@ export function researchTechNode(
             ...player,
             researchPoints: Number((player.researchPoints - def.costRp).toFixed(1)),
             tech: nextTech,
-            maxMovementPoints: 8 + nextTech.logistics,
+            maxMovementPoints:
+              8 +
+              nextTech.logistics +
+              (player.megaprojects.includes('transcontinental_rail') ? 2 : 0) +
+              (nodeId === 'log_dyson_900099' ? 4 : player.unlockedTechs.includes('log_dyson_900099') ? 4 : 0),
             unlockedTechs: [...player.unlockedTechs, nodeId],
             techQueue: player.techQueue.filter((q) => q !== nodeId),
             orbitalShieldActive:
@@ -1712,6 +2321,12 @@ export function buildThermonuclearWarhead(
 ): { state: GameState; error?: string } {
   const player = state.countries[state.playerCountryId];
   if (!player) return { state, error: 'No active player nation.' };
+  if (player.nptSignatory && !player.nptWithdrawn) {
+    return {
+      state,
+      error: 'NPT Treaty prohibits building nuclear warheads — withdraw from NPT in Diplomacy first!',
+    };
+  }
   if (!player.unlockedTechs.includes('mil_thermonuclear')) {
     return { state, error: 'Research "Thermonuclear Deterrence" in the Tech Tree first.' };
   }
@@ -1788,7 +2403,7 @@ export function launchStrategicStrike(
   let nextWinter = state.nuclearWinterLevel;
   const now = Date.now();
   const visual: MissileStrikeVisual = {
-    id: `msl_${now}`,
+    id: createUniqueId('msl'),
     fromCentroid: siloProv.centroid,
     toCentroid: target.centroid,
     isNuclear,
@@ -1821,14 +2436,29 @@ export function launchStrategicStrike(
     ? 'Uderzenie Rakietowe'
     : 'Ballistic Strike Hit';
 
-  const detail = `${player.displayName} → ${target.name} (${intercepted ? 'INTERCEPTED' : 'HIT'})`;
+  const detail =
+    lang === 'pl'
+      ? `KTO: ${player.displayName} (${siloProv.name}) → GDZIE: ${target.name} (${targetOwner?.displayName ?? target.ownerId}) • DLACZEGO: ${
+          intercepted
+            ? 'Przechwycone przez Tarczę Orbitalną'
+            : isNuclear
+            ? 'Uderzenie termojądrowe na garnizon (-65% sił)'
+            : 'Prewencyjny atak rakietowy (-28% sił)'
+        }`
+      : `WHO: ${player.displayName} (${siloProv.name}) → WHERE: ${target.name} (${targetOwner?.displayName ?? target.ownerId}) • WHY: ${
+          intercepted
+            ? 'Orbital Defense Grid Intercepted'
+            : isNuclear
+            ? 'Thermonuclear Strike (-65% garrison)'
+            : 'Ballistic Deterrence Strike (-28% garrison)'
+        }`;
 
   const strikePulse: MapPulseEvent = {
-    id: `pulse_msl_${now}`,
-    kind: 'nuclear',
+    id: createUniqueId('pulse_msl'),
+    kind: intercepted ? 'nuclear' : 'explosion',
     centroid: target.centroid,
     color: intercepted ? '#38BDF8' : isNuclear ? '#EF4444' : '#F97316',
-    label: intercepted ? 'SHIELD' : isNuclear ? 'NUCLEAR' : 'STRIKE',
+    label: intercepted ? 'SHIELD' : isNuclear ? 'NUCLEAR' : 'BLAST',
     createdAt: now,
   };
 
@@ -1841,9 +2471,15 @@ export function launchStrategicStrike(
       globalWarmingIndex: isNuclear && !intercepted ? Math.min(100, (state.globalWarmingIndex ?? 20) + 5) : state.globalWarmingIndex,
       recentMissiles: [visual, ...state.recentMissiles].slice(0, 6),
       mapPulses: [strikePulse, ...(state.mapPulses ?? [])].slice(0, 14),
+      breakingNews: pushBreakingNews(
+        state.breakingNews,
+        'nuclear',
+        `${player.displayName}: ${title} → ${target.name}`,
+        state,
+      ),
       chronicle: [
         {
-          id: `chr_msl_${now}`,
+          id: createUniqueId('chr_msl'),
           turn: state.turn,
           day: state.day,
           year: state.year,
@@ -1857,7 +2493,7 @@ export function launchStrategicStrike(
       ].slice(0, 120),
       notifications: [
         {
-          id: `notif_msl_${now}`,
+          id: createUniqueId('notif_msl'),
           type: (intercepted ? 'info' : 'war') as GameNotification['type'],
           title,
           message: detail,
@@ -1976,6 +2612,17 @@ export function tradeMarketResource(
   if (!player) return { state, error: 'No active player nation.' };
   const unitPrice = state.globalMarket.prices[commodity];
   const totalValue = Number((unitPrice * qty).toFixed(1));
+  const tradeEntry: TradeLogEntry = {
+    id: createUniqueId('tr'),
+    commodity,
+    side,
+    qty,
+    unitPrice,
+    totalPln: totalValue,
+    turn: state.turn,
+    year: state.year,
+    monthIndex: state.monthIndex,
+  };
 
   if (side === 'buy') {
     if (player.treasury < totalValue) {
@@ -2003,6 +2650,7 @@ export function tradeMarketResource(
           },
           trends: { ...state.globalMarket.trends, [commodity]: 'up' },
         },
+        tradeLog: [tradeEntry, ...(state.tradeLog ?? [])].slice(0, 50),
       },
     };
   }
@@ -2032,6 +2680,7 @@ export function tradeMarketResource(
         },
         trends: { ...state.globalMarket.trends, [commodity]: 'down' },
       },
+      tradeLog: [tradeEntry, ...(state.tradeLog ?? [])].slice(0, 50),
     },
   };
 }
@@ -2082,7 +2731,7 @@ export function fundSpaceOceanColony(
   if (!player.unlockedTechs.includes(node.requiredTech)) {
     return {
       state,
-      error: `Unlock "${TECH_NODE_MAP[node.requiredTech].title[lang]}" in the Tech Tree first.`,
+      error: `Unlock "${loc(TECH_NODE_MAP[node.requiredTech].title, lang)}" in the Tech Tree first.`,
     };
   }
   const hasSpaceport = Object.values(state.provinces).some(
@@ -2106,16 +2755,22 @@ export function fundSpaceOceanColony(
             spaceColonies: [...player.spaceColonies, nodeId],
           },
         },
+        breakingNews: pushBreakingNews(
+          state.breakingNews,
+          'space',
+          `${player.displayName}: ${loc(node.name, lang)}`,
+          state,
+        ),
         chronicle: [
           {
-            id: `chr_space_${now}`,
+            id: createUniqueId('chr_space'),
             turn: state.turn,
             day: state.day,
             year: state.year,
             monthIndex: state.monthIndex,
             type: 'space' as const,
             title: lang === 'pl' ? 'Ekspansja Kosmosu i Oceanów' : 'Frontier Colony Established',
-            detail: `${player.displayName}: ${node.name[lang]}`,
+            detail: `${player.displayName}: ${loc(node.name, lang)}`,
             countryIds: [player.id],
           },
           ...state.chronicle,
@@ -2130,7 +2785,9 @@ export function fundSpaceOceanColony(
 export type DiplomacyAction =
   | 'war'
   | 'alliance'
+  | 'break_alliance'
   | 'nap'
+  | 'cancel_nap'
   | 'access'
   | 'ultimatum'
   | 'vassalize'
@@ -2156,13 +2813,32 @@ export function proposeDiplomacy(
   const nextCountries = { ...state.countries };
   const nextNotifications: GameNotification[] = [...state.notifications];
   const nextChronicle: ChronicleEntry[] = [...state.chronicle];
+  let nextBreaking = state.breakingNews ?? [];
   const now = Date.now();
-  const targetLabel = target.displayName || target.name[lang];
+  const targetLabel = target.displayName || loc(target.name, lang);
   let xpGain = 0;
   let xpReason = '';
 
   if (action === 'war') {
     if (player.atWarWith.includes(target.id)) return { state, error: 'Already at war with this nation.' };
+    if (player.allies.includes(target.id)) {
+      return {
+        state,
+        error:
+          lang === 'pl'
+            ? 'Blokada Sojuszu: Najpierw zerwij sojusz i odczekaj rozejm!'
+            : 'Allied Peace Lock: Break Alliance first and wait out the truce!',
+      };
+    }
+    if ((player.truceWith?.[target.id] ?? 0) > 0) {
+      return {
+        state,
+        error:
+          lang === 'pl'
+            ? `Trwa rozejm (${player.truceWith[target.id]} m-cy).`
+            : `Active truce (${player.truceWith[target.id]} mo remaining).`,
+      };
+    }
     const nextNapPlayer = { ...player.nonAggressionWith };
     delete nextNapPlayer[target.id];
     const nextNapTarget = { ...target.nonAggressionWith };
@@ -2193,14 +2869,14 @@ export function proposeDiplomacy(
       nextNotifications,
     );
     nextNotifications.unshift({
-      id: `notif_war_${now}`,
+      id: createUniqueId('notif_war'),
       type: 'war',
       title: lang === 'pl' ? 'Wypowiedziano wojnę' : 'War Declared',
       message: `${player.displayName} ⚔️ ${targetLabel}`,
       createdAt: now,
     });
     nextChronicle.unshift({
-      id: `chr_war_${state.totalDays}_${now}`,
+      id: createUniqueId(`chr_war_${state.totalDays}`),
       turn: state.turn,
       day: state.day,
       year: state.year,
@@ -2210,6 +2886,12 @@ export function proposeDiplomacy(
       detail: `${player.displayName} ⚔️ ${targetLabel}`,
       countryIds: [player.id, target.id],
     });
+    nextBreaking = pushBreakingNews(
+      nextBreaking,
+      'war',
+      `${player.displayName} ⚔️ ${targetLabel}`,
+      state,
+    );
     xpGain = 15;
     xpReason = `War Declared (${targetLabel})`;
   } else if (action === 'alliance') {
@@ -2242,14 +2924,14 @@ export function proposeDiplomacy(
       relations: { ...target.relations, [player.id]: Math.min(100, (target.relations?.[player.id] ?? 0) + 35) },
     };
     nextNotifications.unshift({
-      id: `notif_ally_${now}`,
+      id: createUniqueId('notif_ally'),
       type: 'alliance',
       title: lang === 'pl' ? 'Zawarto sojusz' : 'Alliance Signed',
       message: `${player.displayName} 🤝 ${targetLabel}`,
       createdAt: now,
     });
     nextChronicle.unshift({
-      id: `chr_ally_${state.totalDays}_${now}`,
+      id: createUniqueId(`chr_ally_${state.totalDays}`),
       turn: state.turn,
       day: state.day,
       year: state.year,
@@ -2259,8 +2941,51 @@ export function proposeDiplomacy(
       detail: `${player.displayName} 🤝 ${targetLabel}`,
       countryIds: [player.id, target.id],
     });
+    nextBreaking = pushBreakingNews(
+      nextBreaking,
+      'alliance',
+      `${player.displayName} 🤝 ${targetLabel}`,
+      state,
+    );
     xpGain = 24;
     xpReason = `Alliance Signed (${targetLabel})`;
+  } else if (action === 'break_alliance') {
+    if (!player.allies.includes(target.id)) {
+      return { state, error: 'No active alliance with this nation.' };
+    }
+    nextCountries[player.id] = {
+      ...player,
+      diplomacyPoints: player.diplomacyPoints - 1,
+      allies: player.allies.filter((id) => id !== target.id),
+      truceWith: { ...player.truceWith, [target.id]: 3 },
+      relations: { ...player.relations, [target.id]: Math.max(-100, (player.relations?.[target.id] ?? 0) - 35) },
+    };
+    nextCountries[target.id] = {
+      ...target,
+      allies: target.allies.filter((id) => id !== player.id),
+      truceWith: { ...target.truceWith, [player.id]: 3 },
+      relations: { ...target.relations, [player.id]: Math.max(-100, (target.relations?.[player.id] ?? 0) - 35) },
+    };
+    nextNotifications.unshift({
+      id: createUniqueId('notif_brk_ally'),
+      type: 'alert',
+      title: lang === 'pl' ? 'Sojusz zerwany (3 m-ce rozejmu)' : 'Alliance Dissolved (3 mo truce)',
+      message: `${player.displayName} ✕ ${targetLabel}`,
+      createdAt: now,
+    });
+    nextChronicle.unshift({
+      id: createUniqueId(`chr_brk_ally_${state.totalDays}`),
+      turn: state.turn,
+      day: state.day,
+      year: state.year,
+      monthIndex: state.monthIndex,
+      type: 'alliance',
+      title: lang === 'pl' ? 'Zerwanie sojuszu' : 'Alliance Broken',
+      detail: `${player.displayName} ✕ ${targetLabel}`,
+      countryIds: [player.id, target.id],
+    });
+    xpGain = 8;
+    xpReason = `Alliance Dissolved (${targetLabel})`;
   } else if (action === 'nap') {
     if (player.atWarWith.includes(target.id)) {
       return { state, error: 'Sign a peace treaty before signing a Non-Aggression Pact.' };
@@ -2268,21 +2993,51 @@ export function proposeDiplomacy(
     nextCountries[player.id] = {
       ...player,
       diplomacyPoints: player.diplomacyPoints - 1,
-      nonAggressionWith: { ...player.nonAggressionWith, [target.id]: 8 },
+      nonAggressionWith: { ...player.nonAggressionWith, [target.id]: 60 },
     };
     nextCountries[target.id] = {
       ...target,
-      nonAggressionWith: { ...target.nonAggressionWith, [player.id]: 8 },
+      nonAggressionWith: { ...target.nonAggressionWith, [player.id]: 60 },
     };
     nextNotifications.unshift({
-      id: `notif_nap_${now}`,
+      id: createUniqueId('notif_nap'),
       type: 'peace',
-      title: lang === 'pl' ? 'Pakt o nieagresji (8 m-cy)' : 'Non-Aggression Pact (8 mo)',
+      title: lang === 'pl' ? 'Pakt o nieagresji (60 m-cy)' : 'Non-Aggression Pact (60 mo)',
       message: `${player.displayName} 🛡️ ${targetLabel}`,
       createdAt: now,
     });
     xpGain = 15;
-    xpReason = 'Non-Aggression Pact';
+    xpReason = 'Non-Aggression Pact (5Y)';
+  } else if (action === 'cancel_nap') {
+    if (!player.nonAggressionWith?.[target.id]) {
+      return { state, error: 'No active Non-Aggression Pact with this nation.' };
+    }
+    const nextNapP = { ...player.nonAggressionWith };
+    delete nextNapP[target.id];
+    const nextNapT = { ...target.nonAggressionWith };
+    delete nextNapT[player.id];
+    nextCountries[player.id] = {
+      ...player,
+      diplomacyPoints: player.diplomacyPoints - 1,
+      nonAggressionWith: nextNapP,
+      truceWith: { ...player.truceWith, [target.id]: Math.max(player.truceWith?.[target.id] ?? 0, 2) },
+      relations: { ...player.relations, [target.id]: Math.max(-100, (player.relations?.[target.id] ?? 0) - 15) },
+    };
+    nextCountries[target.id] = {
+      ...target,
+      nonAggressionWith: nextNapT,
+      truceWith: { ...target.truceWith, [player.id]: Math.max(target.truceWith?.[player.id] ?? 0, 2) },
+      relations: { ...target.relations, [player.id]: Math.max(-100, (target.relations?.[player.id] ?? 0) - 15) },
+    };
+    nextNotifications.unshift({
+      id: createUniqueId('notif_cnap'),
+      type: 'alert',
+      title: lang === 'pl' ? 'Anulowano Pakt o Nieagresji' : 'Non-Aggression Pact Cancelled',
+      message: `${player.displayName} ✕ ${targetLabel}`,
+      createdAt: now,
+    });
+    xpGain = 5;
+    xpReason = 'NAP Cancelled';
   } else if (action === 'access') {
     if (player.atWarWith.includes(target.id)) {
       return { state, error: 'Cannot request military access during war.' };
@@ -2300,7 +3055,7 @@ export function proposeDiplomacy(
       militaryAccessWith: [...player.militaryAccessWith, target.id],
     };
     nextNotifications.unshift({
-      id: `notif_acc_${now}`,
+      id: createUniqueId('notif_acc'),
       type: 'info',
       title: lang === 'pl' ? 'Dostęp wojskowy' : 'Military Access Granted',
       message: `${player.displayName} 🥾 ${targetLabel}`,
@@ -2338,14 +3093,14 @@ export function proposeDiplomacy(
           nextNotifications,
         );
         nextNotifications.unshift({
-          id: `notif_ult_war_${now}`,
+          id: createUniqueId('notif_ult_war'),
           type: 'war',
           title: lang === 'pl' ? 'Ultimatum odrzucone — Wojna!' : 'Ultimatum Rejected — War!',
           message: `${targetLabel} refused to yield to ${player.displayName}!`,
           createdAt: now,
         });
         nextChronicle.unshift({
-          id: `chr_ult_${state.totalDays}_${now}`,
+          id: createUniqueId(`chr_ult_${state.totalDays}`),
           turn: state.turn,
           day: state.day,
           year: state.year,
@@ -2376,14 +3131,14 @@ export function proposeDiplomacy(
         vassalOf: player.id,
       };
       nextNotifications.unshift({
-        id: `notif_vas_${now}`,
+        id: createUniqueId('notif_vas'),
         type: 'alliance',
         title: lang === 'pl' ? 'Nowy Wasal!' : 'Vassal Subjugated!',
         message: `${targetLabel} now pays ${target.vassalTributePct ?? 22}% tribute to ${player.displayName}.`,
         createdAt: now,
       });
       nextChronicle.unshift({
-        id: `chr_vas_${state.totalDays}_${now}`,
+        id: createUniqueId(`chr_vas_${state.totalDays}`),
         turn: state.turn,
         day: state.day,
         year: state.year,
@@ -2412,7 +3167,7 @@ export function proposeDiplomacy(
       relations: { ...target.relations, [player.id]: Math.min(100, (target.relations?.[player.id] ?? 0) + 20) },
     };
     nextNotifications.unshift({
-      id: `notif_aid_${now}`,
+      id: createUniqueId('notif_aid'),
       type: 'aid',
       title: lang === 'pl' ? 'Wysłano wsparcie' : 'Economic Aid Sent',
       message: `${amount} PLN → ${targetLabel}`,
@@ -2449,14 +3204,14 @@ export function proposeDiplomacy(
       truceWith: { ...target.truceWith, [player.id]: 4 },
     };
     nextNotifications.unshift({
-      id: `notif_peace_${now}`,
+      id: createUniqueId('notif_peace'),
       type: 'peace',
       title: lang === 'pl' ? 'Podpisano pokój' : 'Peace Treaty Signed',
       message: `${player.displayName} 🕊️ ${targetLabel}`,
       createdAt: now,
     });
     nextChronicle.unshift({
-      id: `chr_peace_${state.totalDays}_${now}`,
+      id: createUniqueId(`chr_peace_${state.totalDays}`),
       turn: state.turn,
       day: state.day,
       year: state.year,
@@ -2466,6 +3221,12 @@ export function proposeDiplomacy(
       detail: `${player.displayName} 🕊️ ${targetLabel}`,
       countryIds: [player.id, target.id],
     });
+    nextBreaking = pushBreakingNews(
+      nextBreaking,
+      'peace',
+      `${player.displayName} 🕊️ ${targetLabel}`,
+      state,
+    );
     xpGain = 25;
     xpReason = `Peace Treaty (${targetLabel})`;
   }
@@ -2476,6 +3237,7 @@ export function proposeDiplomacy(
       countries: nextCountries,
       notifications: nextNotifications.slice(0, 10),
       chronicle: nextChronicle.slice(0, 120),
+      breakingNews: nextBreaking,
     },
     xpGain,
     xpReason,
@@ -2535,7 +3297,7 @@ export function designCustomUnit(
   }
   const trimmedName = params.name.trim().slice(0, 32) || 'APEX Prototype Mk.I';
   const bp: CustomUnitBlueprint = {
-    id: `bp_${Date.now()}`,
+    id: createUniqueId('bp'),
     name: trimmedName,
     category: params.category,
     armor: Math.max(1, Math.min(10, Math.round(params.armor))),
@@ -2557,7 +3319,7 @@ export function designCustomUnit(
       customBlueprints: [bp, ...(state.customBlueprints ?? [])].slice(0, 8),
       notifications: [
         {
-          id: `notif_bp_${bp.id}`,
+          id: createUniqueId('notif_bp'),
           type: 'info' as const,
           title: lang === 'pl' ? 'Nowy Projekt Wojskowy' : 'Custom Blueprint Commissioned',
           message: `${bp.name} (ATK ${bp.firepower} · ARM ${bp.armor} · SPD ${bp.speed})`,
@@ -2591,7 +3353,7 @@ export function launchSpySatellite(
 
   const now = Date.now();
   const sat = {
-    id: `sat_${now}_${target.id}`,
+    id: createUniqueId(`sat_${target.id}`),
     ownerCountryId: player.id,
     targetCountryId: target.id,
     centroid: targetCap.centroid,
@@ -2618,7 +3380,7 @@ export function launchSpySatellite(
       ].slice(0, 10),
       mapPulses: [
         {
-          id: `pulse_sat_${now}`,
+          id: createUniqueId('pulse_sat'),
           kind: 'airlift' as const,
           centroid: targetCap.centroid,
           color: '#38BDF8',
@@ -2629,7 +3391,7 @@ export function launchSpySatellite(
       ].slice(0, 14),
       notifications: [
         {
-          id: `notif_sat_${now}`,
+          id: createUniqueId('notif_sat'),
           type: 'intel' as const,
           title: lang === 'pl' ? 'Satelita Szpiegowski na Orbicie!' : 'Orbital Spy Satellite Active!',
           message:
@@ -2698,7 +3460,7 @@ export function toggleStraitBlockade(
       },
       mapPulses: [
         {
-          id: `pulse_blk_${now}`,
+          id: createUniqueId('pulse_blk'),
           kind: 'battle' as const,
           centroid: pt,
           color: '#38BDF8',
@@ -2709,7 +3471,7 @@ export function toggleStraitBlockade(
       ].slice(0, 14),
       notifications: [
         {
-          id: `notif_blk_${now}`,
+          id: createUniqueId('notif_blk'),
           type: 'war' as const,
           title: lang === 'pl' ? 'Blokada Morska Cieśniny!' : 'Maritime Strait Blockaded!',
           message:
@@ -2763,7 +3525,7 @@ export function reconstructProvinceCity(
       },
       mapPulses: [
         {
-          id: `pulse_recity_${now}`,
+          id: createUniqueId('pulse_recity'),
           kind: 'recruit' as const,
           centroid: prov.centroid,
           color: '#FBBF24',
@@ -2774,7 +3536,7 @@ export function reconstructProvinceCity(
       ].slice(0, 14),
       chronicle: [
         {
-          id: `chr_rebuilt_${state.totalDays}_${now}`,
+          id: createUniqueId(`chr_rebuilt_${state.totalDays}`),
           turn: state.turn,
           day: state.day,
           year: state.year,
@@ -2822,7 +3584,7 @@ export function resolveRandomEvent(state: GameState, choiceId: string): GameStat
     };
     if (evt.isClimateEvent) {
       nextPulses.unshift({
-        id: `pulse_clim_${Date.now()}_${tp.id}`,
+        id: createUniqueId(`pulse_clim_${tp.id}`),
         kind: 'climate',
         centroid: tp.centroid,
         color: '#F59E0B',
@@ -2898,6 +3660,7 @@ function cloneState(prevState: GameState): GameState {
           unlockedTechs: [...c.unlockedTechs],
           techQueue: [...c.techQueue],
           budgetSliders: { ...(c.budgetSliders ?? { taxRate: c.taxRate, goodsSpending: 8, investmentsSpending: 6, researchSpending: 8, militarySpending: 100 }) },
+          laws: c.laws ? { ...c.laws } : { ...DEFAULT_NATIONAL_LAWS },
           cabinet: { ...c.cabinet },
           stockpiles: { ...c.stockpiles },
           megaprojects: [...c.megaprojects],
@@ -2907,6 +3670,7 @@ function cloneState(prevState: GameState): GameState {
         },
       ]),
     ),
+    activeMods: prevState.activeMods ? [...prevState.activeMods] : undefined,
     orders: prevState.orders.map((o) => ({ ...o, units: { ...o.units } })),
     recentBattles: [...prevState.recentBattles].slice(0, 24),
     recentMissiles: prevState.recentMissiles.filter((m) => now - m.createdAt < 3500),
@@ -2917,6 +3681,11 @@ function cloneState(prevState: GameState): GameState {
     customBlueprints: [...(prevState.customBlueprints ?? [])],
     activeSatellites: (prevState.activeSatellites ?? []).filter((s) => s.expiresDay >= prevState.totalDays),
     blockadedStraits: { ...(prevState.blockadedStraits ?? {}) },
+    tradeLog: [...(prevState.tradeLog ?? [])],
+    aiSpeechBubbles: (prevState.aiSpeechBubbles ?? []).filter((b) => now - b.createdAt < 8500),
+    convoyVisuals: (prevState.convoyVisuals ?? []).filter((c) => now - c.createdAt < 5500),
+    orbitalExplosions: (prevState.orbitalExplosions ?? []).filter((e) => now - e.createdAt < 4500),
+    provinceBattleHeat: { ...(prevState.provinceBattleHeat ?? {}) },
     chronicle: [...prevState.chronicle],
     notifications: [...prevState.notifications],
     timelapseSnapshots: [...prevState.timelapseSnapshots],
@@ -3025,16 +3794,29 @@ export function advanceDay(prevState: GameState, lang: Language = 'en'): GameSta
         hasWaterStorm,
         attackerMinisterBonus: attMinBonus + genBonus,
         customBlueprints: state.customBlueprints,
+        attackerLaws: attackerCountry.laws,
+        defenderLaws: defenderCountry.laws,
+        attackerWarExhaustion: attackerCountry.warExhaustion,
+        defenderWarExhaustion: defenderCountry.warExhaustion,
+        activeMods: state.activeMods,
+        attackerHyperMechs: attackerCountry.unlockedTechs.includes('mil_mechs_900099'),
       });
 
+      const hasExplosiveOrdnance =
+        (order.units.explosive_artillery ?? 0) +
+          (order.units.thermobaric_artillery ?? 0) +
+          (order.units.mlrs_launchers ?? 0) >=
+        500;
       battles.push(battleResult.event);
+      if (!state.provinceBattleHeat) state.provinceBattleHeat = {};
+      state.provinceBattleHeat[to.id] = Math.min(100, (state.provinceBattleHeat[to.id] ?? 0) + 28);
       state.mapPulses = [
         {
           id: `pulse_btl_${battleResult.event.id}`,
-          kind: 'battle' as const,
+          kind: hasExplosiveOrdnance ? ('explosion' as const) : ('battle' as const),
           centroid: battleResult.event.centroid,
-          color: battleResult.captured ? '#F59E0B' : '#EF4444',
-          label: to.name,
+          color: hasExplosiveOrdnance ? '#FB7185' : battleResult.captured ? '#F59E0B' : '#EF4444',
+          label: hasExplosiveOrdnance ? `💥 ${to.name}` : to.name,
           createdAt: Date.now(),
         },
         ...(state.mapPulses ?? []),
@@ -3042,8 +3824,13 @@ export function advanceDay(prevState: GameState, lang: Language = 'en'): GameSta
 
       if (battleResult.captured) {
         const oldOwnerId = to.ownerId;
+        const wasForeignCapital = to.isCapital;
+        if (wasForeignCapital && oldOwnerId !== order.countryId) {
+          to.isCapital = false;
+          to.isRegionalCapital = true;
+        }
         const origAlly =
-          hardcore &&
+          (hardcore || state.natoArticle5Enabled !== false) &&
           to.originalCountryId !== order.countryId &&
           attackerCountry.allies.includes(to.originalCountryId) &&
           state.countries[to.originalCountryId] &&
@@ -3079,6 +3866,19 @@ export function advanceDay(prevState: GameState, lang: Language = 'en'): GameSta
           to.assimilationProgress = to.assimilated ? 100 : 12;
         }
 
+        // If the defender lost their main capital but still owns provinces, relocate defender's main capital
+        if (wasForeignCapital) {
+          const remainingDefProvs = Object.values(state.provinces).filter(
+            (p) => p.ownerId === oldOwnerId && p.id !== to.id,
+          );
+          if (remainingDefProvs.length > 0 && state.countries[oldOwnerId]) {
+            const newCap = remainingDefProvs.sort((a, b) => b.areaKm2 - a.areaKm2)[0];
+            newCap.isCapital = true;
+            newCap.isRegionalCapital = false;
+            state.countries[oldOwnerId].mainCapitalProvinceId = newCap.id;
+          }
+        }
+
         // General leveling on victory
         if (attackerCountry.generals && attackerCountry.generals.length > 0) {
           const gen = attackerCountry.generals[0];
@@ -3097,8 +3897,8 @@ export function advanceDay(prevState: GameState, lang: Language = 'en'): GameSta
           attackerCountry.legacyPoints = (attackerCountry.legacyPoints ?? 0) + 5;
         }
 
-        const attName = attackerCountry.displayName || attackerCountry.name[lang];
-        const defName = defenderCountry.displayName || defenderCountry.name[lang];
+        const attName = attackerCountry.displayName || loc(attackerCountry.name, lang);
+        const defName = defenderCountry.displayName || loc(defenderCountry.name, lang);
 
         if (order.countryId === state.playerCountryId || oldOwnerId === state.playerCountryId) {
           const now = Date.now();
@@ -3150,9 +3950,9 @@ export function advanceDay(prevState: GameState, lang: Language = 'en'): GameSta
           pendingXpReason = `Defended ${to.name}`;
         }
         if (order.countryId === state.playerCountryId) {
-          const defName = defenderCountry.displayName || defenderCountry.name[lang];
+          const defName = defenderCountry.displayName || loc(defenderCountry.name, lang);
           state.notifications.unshift({
-            id: `notif_repel_${Date.now()}_${battles.length}`,
+            id: createUniqueId('notif_repel'),
             type: 'war',
             title: lang === 'pl' ? 'Atak odparty!' : 'Attack Repelled!',
             message: `${defName} defended ${to.name} (-${battleResult.event.attackerLosses.toLocaleString()} troops)`,
@@ -3164,6 +3964,16 @@ export function advanceDay(prevState: GameState, lang: Language = 'en'): GameSta
   }
 
   state.orders = remainingOrders;
+  if (battles.length > 0 || state.totalDays % 5 === 0) {
+    recomputeSupplyNetwork(state.provinces);
+  }
+  if (state.totalDays % 10 === 0) {
+    for (const p of Object.values(state.provinces)) {
+      if (p.supplied === false && (p.encircledDays ?? 0) >= 8 && getTotalUnits(p.units) > 500) {
+        p.units = scaleUnits(p.units, 0.97);
+      }
+    }
+  }
   if (pendingXpAmount > 0) {
     state = grantCommanderXp(state, pendingXpAmount, pendingXpReason);
   }
@@ -3197,7 +4007,11 @@ export function advanceDay(prevState: GameState, lang: Language = 'en'): GameSta
   if (state.totalDays % 10 === 0) {
     const aiResult = generateAiOrdersAndActions(state, lang);
     for (let i = aiResult.chronicleEntries.length - 1; i >= 0; i--) {
-      state.chronicle.unshift(aiResult.chronicleEntries[i]);
+      const entry = aiResult.chronicleEntries[i];
+      state.chronicle.unshift(entry);
+      if (entry.type === 'war' || entry.type === 'peace') {
+        state.breakingNews = pushBreakingNews(state.breakingNews, entry.type, entry.detail, state);
+      }
     }
     state.orders.push(...aiResult.orders);
     if (aiResult.pendingWarPrompt && state.peacefulStartEnabled && state.gameMode === 'player' && !state.pendingWarPrompt) {
@@ -3220,7 +4034,7 @@ export function advanceDay(prevState: GameState, lang: Language = 'en'): GameSta
     );
     if (playerAffected && state.gameMode === 'player') {
       state.notifications.unshift({
-        id: `notif_walert_${Date.now()}`,
+        id: createUniqueId('notif_walert'),
         type: 'alert',
         title: lang === 'pl' ? 'ALERT WODNY' : 'WATER ALERT: Storm Warning',
         message:
@@ -3270,7 +4084,7 @@ export function advanceDay(prevState: GameState, lang: Language = 'en'): GameSta
             monthIndex: state.monthIndex,
             type: 'conquest',
             title: lang === 'pl' ? 'Upadek państwa' : 'Nation Fallen',
-            detail: `${country.displayName || country.name[lang]} lost its final provinces.`,
+            detail: `${country.displayName || loc(country.name, lang)} lost its final provinces.`,
             countryIds: [country.id],
           });
         }
@@ -3278,6 +4092,9 @@ export function advanceDay(prevState: GameState, lang: Language = 'en'): GameSta
         country.manpower = 0;
         continue;
       }
+
+      const lawBonuses = getNationalLawBonuses(country.laws);
+      const modResearchMult = country.isPlayer && state.activeMods ? getActiveModBonuses(state.activeMods).researchMult : 1.0;
 
       country.treasury = Math.max(0, Number((country.treasury + sum.incomePerTurn).toFixed(1)));
       country.legacyPoints = (country.legacyPoints ?? 0) + 4;
@@ -3299,25 +4116,54 @@ export function advanceDay(prevState: GameState, lang: Language = 'en'): GameSta
         (1 + sciMin) *
         legacyRpMult *
         faithRpMult *
-        sliderRpMult;
+        sliderRpMult *
+        lawBonuses.researchMult *
+        modResearchMult;
       country.researchPoints = Number((country.researchPoints + rawRp).toFixed(1));
 
+      const dysonMp = country.unlockedTechs.includes('log_dyson_900099') ? 4 : 0;
       country.maxMovementPoints =
-        8 + country.tech.logistics + (country.megaprojects.includes('transcontinental_rail') ? 2 : 0);
+        8 + country.tech.logistics + (country.megaprojects.includes('transcontinental_rail') ? 2 : 0) + dysonMp;
       country.movementPoints = country.maxMovementPoints;
       country.diplomacyPoints = country.maxDiplomacyPoints;
 
-      const manpowerRecovery = Math.max(1100, Math.round(sum.population * 0.0008));
-      country.maxManpower = Math.max(35000, Math.min(6_500_000, Math.round(sum.population * 0.045)));
+      const manpowerRecovery = Math.max(1100, Math.round(sum.population * 0.0008 * lawBonuses.manpowerMult));
+      country.maxManpower = Math.max(35000, Math.min(6_500_000, Math.round(sum.population * 0.045 * lawBonuses.manpowerMult)));
       country.manpower = Math.min(country.maxManpower, country.manpower + manpowerRecovery);
 
       const effTax = country.budgetSliders?.taxRate ?? country.taxRate;
       const goodsSlider = country.budgetSliders?.goodsSpending ?? 8;
-      let stabDelta = 0;
+      let stabDelta = lawBonuses.stabilityMonthlyDelta;
       if (effTax > 25) stabDelta -= Math.ceil((effTax - 25) / 5);
       else if (effTax <= 14) stabDelta += 1;
       if (goodsSlider >= 14) stabDelta += goodsSlider >= 22 ? 2 : 1;
-      country.stability = Math.max(20, Math.min(100, country.stability + stabDelta));
+      country.stability = Math.max(15, Math.min(100, Number((country.stability + stabDelta).toFixed(1))));
+
+      const warExDelta =
+        country.atWarWith.length > 0
+          ? 1.5 + lawBonuses.warExhaustionMonthlyDelta
+          : -3 + lawBonuses.warExhaustionMonthlyDelta;
+      country.warExhaustion = Math.max(0, Math.min(100, Number(((country.warExhaustion ?? 0) + warExDelta).toFixed(1))));
+
+      // Separatist rebel unrest if stability falls critically low (<24%)
+      if (country.stability < 24 && state.turn % 2 === 0 && sum.provinceCount > 1) {
+        const unrestProv = Object.values(state.provinces).find(
+          (p) => p.ownerId === country.id && !p.isCapital && (!p.assimilated || sum.provinceCount > 3),
+        );
+        if (unrestProv) {
+          unrestProv.units = scaleUnits(unrestProv.units, 0.78);
+          unrestProv.happiness = Math.max(10, (unrestProv.happiness ?? 60) - 18);
+          if (country.isPlayer) {
+            state.notifications.unshift({
+              id: createUniqueId(`notif_rebel_${country.id}`),
+              type: 'alert',
+              title: lang === 'pl' ? 'Bunt Separatystów!' : 'Separatist Rebel Uprising!',
+              message: `${unrestProv.name}: -22% garrison due to low stability (${Math.round(country.stability)}%).`,
+              createdAt: Date.now(),
+            });
+          }
+        }
+      }
 
       country.loans = country.loans
         .map((l) => ({
@@ -3452,7 +4298,65 @@ export function advanceDay(prevState: GameState, lang: Language = 'en'): GameSta
       state.timelapseSnapshots.shift();
     }
 
-    // Random & Climate Events every 3 months
+    // Decay War Intensity Heatmap
+    if (state.provinceBattleHeat) {
+      for (const pid of Object.keys(state.provinceBattleHeat)) {
+        const nextVal = Number((state.provinceBattleHeat[pid] * 0.86).toFixed(1));
+        if (nextVal < 1) delete state.provinceBattleHeat[pid];
+        else state.provinceBattleHeat[pid] = nextVal;
+      }
+    }
+
+    // Historical 1939 Romania -> Poland Ammunition & Gold Transit Convoy
+    if (
+      state.scenarioId === '1939' &&
+      !state.romaniaConvoyUsed &&
+      state.year === 1939 &&
+      state.monthIndex >= 8 &&
+      state.countries['616'] &&
+      !state.countries['616'].eliminated &&
+      state.countries['642'] &&
+      !state.countries['642'].eliminated
+    ) {
+      const convoyApplied = requestRomanianConvoy(state, lang);
+      if (!convoyApplied.error) {
+        state = convoyApplied.state;
+      }
+    }
+
+    // Dynamic AI Speech Bubbles when player grows large or overtakes major rivals
+    if (!isSpectator && state.turn % 4 === 0) {
+      const playerSum = summaries[state.playerCountryId];
+      if (playerSum && playerSum.provinceCount > 0) {
+        const rivals = Object.values(summaries)
+          .filter((s) => s.countryId !== state.playerCountryId && s.provinceCount >= 2 && s.areaKm2 > 0)
+          .sort((a, b) => b.areaKm2 - a.areaKm2)
+          .slice(0, 6);
+        const targetRival = rivals[state.turn % Math.max(1, rivals.length)];
+        if (targetRival && playerSum.areaKm2 > targetRival.areaKm2 * 0.85) {
+          const capProv = Object.values(state.provinces).find(
+            (p) => p.ownerId === targetRival.countryId && p.isCapital,
+          );
+          if (capProv) {
+            const pName = state.countries[state.playerCountryId]?.displayName ?? 'Player';
+            const line =
+              lang === 'pl'
+                ? `${pName} rośnie zbyt szybko!`
+                : `${pName} is expanding too fast!`;
+            const bubble: AiSpeechBubble = {
+              id: createUniqueId(`bbl_${state.turn}_${targetRival.countryId}`),
+              countryId: targetRival.countryId,
+              centroid: capProv.centroid,
+              text: line,
+              createdAt: Date.now(),
+            };
+            state.aiSpeechBubbles = [bubble, ...(state.aiSpeechBubbles ?? [])].slice(0, 4);
+          }
+        }
+      }
+    }
+
+    // Random & Climate Events every 3 months (Quiet Corner Alerts by default -> non-blocking corner toast)
     if (state.turn % 3 === 0) {
       const playerOwnedList = Object.values(state.provinces).filter(
         (p) => p.ownerId === state.playerCountryId,
@@ -3461,10 +4365,10 @@ export function advanceDay(prevState: GameState, lang: Language = 'en'): GameSta
         playerOwnedList[state.turn % Math.max(1, playerOwnedList.length)] ??
         Object.values(state.provinces)[state.turn % Object.keys(state.provinces).length];
       const forceClimate = (state.globalWarmingIndex ?? 0) >= 34 && state.turn % 6 === 0;
+      const evt = buildPendingEvent(state.turn, lang, eventTargetProv, forceClimate);
       if (isSpectator) {
-        const evt = buildPendingEvent(state.turn, lang, eventTargetProv, forceClimate);
         state.chronicle.unshift({
-          id: `chr_gevt_${state.turn}`,
+          id: createUniqueId(`chr_gevt_${state.turn}`),
           turn: state.turn,
           day: state.day,
           year: state.year,
@@ -3474,8 +4378,45 @@ export function advanceDay(prevState: GameState, lang: Language = 'en'): GameSta
           detail: evt.description,
           countryIds: [],
         });
+      } else if (state.quietCornerAlerts !== false) {
+        const autoChoice = evt.choices[0];
+        const pCountry = state.countries[state.playerCountryId];
+        if (pCountry && autoChoice) {
+          pCountry.treasury = Math.max(0, Number((pCountry.treasury + (autoChoice.treasuryDelta ?? 0)).toFixed(1)));
+          pCountry.stability = Math.max(15, Math.min(100, pCountry.stability + (autoChoice.stabilityDelta ?? 0)));
+          pCountry.manpower = Math.min(pCountry.maxManpower, pCountry.manpower + (autoChoice.manpowerDelta ?? 0));
+          pCountry.researchPoints = Number((pCountry.researchPoints + (autoChoice.researchDelta ?? 0)).toFixed(1));
+          pCountry.goldenAgeDaysLeft = pCountry.goldenAgeDaysLeft + (autoChoice.goldenAgeDays ?? 0);
+          state.globalWarmingIndex = Math.max(
+            0,
+            Math.min(100, Number(((state.globalWarmingIndex ?? 24) + (autoChoice.climateDelta ?? 0)).toFixed(1))),
+          );
+          if (evt.targetProvinceId && state.provinces[evt.targetProvinceId]) {
+            const tp = state.provinces[evt.targetProvinceId];
+            tp.economy = Math.max(0.5, Number((tp.economy + (autoChoice.provinceEconomyDelta ?? 0)).toFixed(2)));
+            if (autoChoice.weatherShift) tp.weather = autoChoice.weatherShift;
+          }
+          state.notifications.unshift({
+            id: createUniqueId(`notif_qevt_${state.turn}`),
+            type: evt.isClimateEvent ? 'alert' : 'info',
+            title: evt.title,
+            message: `${autoChoice.label} · ${evt.targetProvinceName ?? pCountry.displayName}`,
+            createdAt: Date.now(),
+          });
+          state.chronicle.unshift({
+            id: createUniqueId(`chr_qevt_${state.turn}`),
+            turn: state.turn,
+            day: state.day,
+            year: state.year,
+            monthIndex: state.monthIndex,
+            type: 'event',
+            title: evt.title,
+            detail: `${pCountry.displayName}: ${autoChoice.label}`,
+            countryIds: [pCountry.id],
+          });
+        }
       } else if (!nextPendingEvent) {
-        nextPendingEvent = buildPendingEvent(state.turn, lang, eventTargetProv, forceClimate);
+        nextPendingEvent = evt;
       }
     }
   }
@@ -3523,7 +4464,7 @@ export function advanceDay(prevState: GameState, lang: Language = 'en'): GameSta
       const now = Date.now();
       state.mapPulses = [
         {
-          id: `pulse_comeback_${now}`,
+          id: createUniqueId('pulse_comeback'),
           kind: 'comeback' as const,
           centroid: bastion.centroid,
           color: '#34D399',
@@ -3533,7 +4474,7 @@ export function advanceDay(prevState: GameState, lang: Language = 'en'): GameSta
         ...(state.mapPulses ?? []),
       ].slice(0, 14);
       state.notifications.unshift({
-        id: `notif_comeback_${now}`,
+        id: createUniqueId('notif_comeback'),
         type: 'conquest',
         title: lang === 'pl' ? 'Protokół Ratunkowy VERY EASY+!' : 'Emergency Comeback Protocol Activated!',
         message:
@@ -3671,7 +4612,7 @@ export function resolveWarPrompt(
           pendingWarPrompt: null,
           chronicle: [
             {
-              id: `chr_veto_${state.totalDays}_${Date.now()}`,
+              id: createUniqueId(`chr_veto_${state.totalDays}`),
               turn: state.turn,
               day: state.day,
               year: state.year,
@@ -3705,7 +4646,7 @@ export function resolveWarPrompt(
   triggerArticle5AndBreakPacts(state, nextCountries, a.id, p.id, lang, nextChronicle, nextNotifications);
 
   nextChronicle.unshift({
-    id: `chr_war_acc_${state.totalDays}_${Date.now()}`,
+    id: createUniqueId(`chr_war_acc_${state.totalDays}`),
     turn: state.turn,
     day: state.day,
     year: state.year,
@@ -3723,6 +4664,7 @@ export function resolveWarPrompt(
       pendingWarPrompt: null,
       chronicle: nextChronicle.slice(0, 120),
       notifications: nextNotifications.slice(0, 10),
+      breakingNews: pushBreakingNews(state.breakingNews, 'war', `${a.displayName} ⚔️ ${p.displayName}`, state),
     },
   };
 }
@@ -3764,7 +4706,7 @@ export function adjustRelations(
         },
         notifications: [
           {
-            id: `notif_rel_${Date.now()}`,
+            id: createUniqueId('notif_rel'),
             type: direction === 'improve' ? ('alliance' as const) : ('war' as const),
             title:
               direction === 'improve'
@@ -3851,7 +4793,7 @@ export function proposeExtendedDiplomacy(
         countries: nextCountries,
         notifications: [
           {
-            id: `notif_ext_${now}`,
+            id: createUniqueId('notif_ext'),
             type: 'info' as const,
             title:
               action === 'guarantee'
@@ -3981,9 +4923,15 @@ export function resolvePeaceConference(
         ...state,
         provinces: nextProvs,
         countries: nextCountries,
+        breakingNews: pushBreakingNews(
+          state.breakingNews,
+          'peace',
+          `${player.displayName} 🕊️ ${enemy.displayName} (+${draft.demandedProvinceIds.length} provs)`,
+          state,
+        ),
         chronicle: [
           {
-            id: `chr_pconf_${state.totalDays}_${now}`,
+            id: createUniqueId(`chr_pconf_${state.totalDays}`),
             turn: state.turn,
             day: state.day,
             year: state.year,
@@ -3997,7 +4945,7 @@ export function resolvePeaceConference(
         ].slice(0, 120),
         notifications: [
           {
-            id: `notif_pconf_${now}`,
+            id: createUniqueId('notif_pconf'),
             type: 'peace' as const,
             title: lang === 'pl' ? 'Traktat Konferencji Pokojowej' : 'Peace Conference Concluded',
             message: `${enemy.displayName} signed treaty (${draft.demandedProvinceIds.length} provinces ceded).`,
@@ -4082,7 +5030,7 @@ export function developProvince(
         },
         mapPulses: [
           {
-            id: `pulse_dev_${Date.now()}`,
+            id: createUniqueId('pulse_dev'),
             kind: 'recruit' as const,
             centroid: prov.centroid,
             color: '#FBBF24',
@@ -4139,7 +5087,7 @@ export function plunderProvince(
         },
         chronicle: [
           {
-            id: `chr_plunder_${state.totalDays}_${Date.now()}`,
+            id: createUniqueId(`chr_plunder_${state.totalDays}`),
             turn: state.turn,
             day: state.day,
             year: state.year,
@@ -4193,7 +5141,7 @@ export function sendMissionaries(
         },
         notifications: [
           {
-            id: `notif_miss_${Date.now()}`,
+            id: createUniqueId('notif_miss'),
             type: 'info' as const,
             title: lang === 'pl' ? 'Misjonarze Wysłani' : 'Missionaries Deployed',
             message: `${prov.name}: ${nextAdh}% conversion progress.`,
@@ -4252,13 +5200,13 @@ export function resurrectAncientFaith(
         },
         chronicle: [
           {
-            id: `chr_faith_${state.totalDays}_${Date.now()}`,
+            id: createUniqueId(`chr_faith_${state.totalDays}`),
             turn: state.turn,
             day: state.day,
             year: state.year,
             monthIndex: state.monthIndex,
             type: 'event' as const,
-            title: decision.name[lang],
+            title: loc(decision.name, lang),
             detail: `${player.displayName} revived an ancient civilization faith!`,
             countryIds: [player.id],
           },
@@ -4291,6 +5239,8 @@ export function reformHistoricEmpire(
   if (player.treasury < def.costPln) return { state, error: `Requires ${def.costPln} PLN.` };
   if (player.diplomacyPoints < def.costDp) return { state, error: `Requires ${def.costDp} DP.` };
 
+  const localizedEmpireTitle = loc(def.name, lang);
+  const proclaimedName = localizedEmpireTitle.replace(/^(Form|Restore|Reform|Unite|Proclaim|Odtwórz|Ogłoś|Przywróć|Zjednocz)\s+/i, '');
   return {
     state: grantCommanderXp(
       {
@@ -4299,7 +5249,7 @@ export function reformHistoricEmpire(
           ...state.countries,
           [player.id]: {
             ...player,
-            displayName: def.name[lang].replace(/^(Form|Restore|Reform|Unite|Proclaim|Odtwórz|Ogłoś|Przywróć|Zjednocz)\s+/i, ''),
+            displayName: proclaimedName,
             color: def.newColorHex,
             treasury: Number((player.treasury - def.costPln).toFixed(1)),
             diplomacyPoints: player.diplomacyPoints - def.costDp,
@@ -4311,18 +5261,24 @@ export function reformHistoricEmpire(
         },
         chronicle: [
           {
-            id: `chr_emp_${state.totalDays}_${Date.now()}`,
+            id: createUniqueId(`chr_emp_${state.totalDays}`),
             turn: state.turn,
             day: state.day,
             year: state.year,
             monthIndex: state.monthIndex,
             type: 'event' as const,
-            title: def.name[lang],
+            title: localizedEmpireTitle,
             detail: `${player.displayName} proclaimed a grand historic empire!`,
             countryIds: [player.id],
           },
           ...state.chronicle,
         ].slice(0, 120),
+        breakingNews: pushBreakingNews(
+          state.breakingNews,
+          'event',
+          lang === 'pl' ? `${proclaimedName} ogłoszone imperium!` : `${proclaimedName} proclaimed!`,
+          state,
+        ),
       },
       120,
       def.name.en,
@@ -4355,7 +5311,7 @@ export function recruitGeneral(
         },
         notifications: [
           {
-            id: `notif_gen_${Date.now()}`,
+            id: createUniqueId('notif_gen'),
             type: 'info' as const,
             title: lang === 'pl' ? 'Mianowano Generała' : 'General Commissioned',
             message: `${gen.name} (${specialty.toUpperCase()} Lv.1)`,
@@ -4399,10 +5355,10 @@ export function unlockLegacyPerk(
         },
         notifications: [
           {
-            id: `notif_leg_${Date.now()}`,
+            id: createUniqueId('notif_leg'),
             type: 'info' as const,
             title: lang === 'pl' ? 'Odblokowano Dziedzictwo' : 'Legacy Perk Unlocked',
-            message: def.name[lang],
+            message: loc(def.name, lang),
             createdAt: Date.now(),
           },
           ...state.notifications,
@@ -4413,3 +5369,1529 @@ export function unlockLegacyPerk(
     ),
   };
 }
+
+// ============================================================
+// VERSION 6.0 AGE OF HISTORY 3 & BLOCKS™ ACTIONS
+// ============================================================
+
+export function setNationalLaw<K extends keyof NationalLaws>(
+  state: GameState,
+  lawKey: K,
+  value: NationalLaws[K],
+  lang: Language = 'en',
+): { state: GameState; error?: string } {
+  const player = state.countries[state.playerCountryId];
+  if (!player) return { state, error: 'No active player nation.' };
+  const curLaws = player.laws ?? { ...DEFAULT_NATIONAL_LAWS };
+  if (curLaws[lawKey] === value) return { state };
+
+  const cost = 10;
+  if (player.treasury < cost) {
+    return { state, error: `Enacting a National Law requires ${cost} PLN.` };
+  }
+
+  const nextLaws: NationalLaws = { ...curLaws, [lawKey]: value };
+  const now = Date.now();
+  return {
+    state: grantCommanderXp(
+      {
+        ...state,
+        countries: {
+          ...state.countries,
+          [player.id]: {
+            ...player,
+            treasury: Number((player.treasury - cost).toFixed(1)),
+            laws: nextLaws,
+          },
+        },
+        notifications: [
+          {
+            id: createUniqueId('notif_law'),
+            type: 'info' as const,
+            title: lang === 'pl' ? 'Uchwalono Prawo Państwowe' : 'National Law Enacted',
+            message: `${String(lawKey).toUpperCase()}: ${String(value).replace(/_/g, ' ')}`,
+            createdAt: now,
+          },
+          ...state.notifications,
+        ].slice(0, 10),
+      },
+      12,
+      `Law: ${String(value)}`,
+    ),
+  };
+}
+
+export function toggleNatoArticle5(state: GameState, enabled?: boolean): GameState {
+  const nextVal = enabled !== undefined ? enabled : !(state.natoArticle5Enabled !== false);
+  return {
+    ...state,
+    natoArticle5Enabled: nextVal,
+  };
+}
+
+export function holdMilitaryParade(
+  state: GameState,
+  lang: Language = 'en',
+): { state: GameState; error?: string } {
+  const player = state.countries[state.playerCountryId];
+  if (!player) return { state, error: 'No active player nation.' };
+  const cost = 14;
+  if (player.treasury < cost) return { state, error: `Military Parade requires ${cost} PLN.` };
+  const cap =
+    Object.values(state.provinces).find((p) => p.ownerId === player.id && p.isCapital) ??
+    Object.values(state.provinces).find((p) => p.ownerId === player.id);
+  const now = Date.now();
+  return {
+    state: grantCommanderXp(
+      {
+        ...state,
+        countries: {
+          ...state.countries,
+          [player.id]: {
+            ...player,
+            treasury: Number((player.treasury - cost).toFixed(1)),
+            stability: Math.min(100, player.stability + 8),
+            warExhaustion: Math.max(0, (player.warExhaustion ?? 0) - 12),
+            manpower: Math.min(player.maxManpower, player.manpower + 12000),
+          },
+        },
+        mapPulses: cap
+          ? [
+              {
+                id: createUniqueId('pulse_parade'),
+                kind: 'recruit' as const,
+                centroid: cap.centroid,
+                color: '#FACC15',
+                label: lang === 'pl' ? 'PARADA +8% STAB' : 'PARADE +8% STAB',
+                createdAt: now,
+              },
+              ...(state.mapPulses ?? []),
+            ].slice(0, 14)
+          : state.mapPulses,
+        notifications: [
+          {
+            id: createUniqueId('notif_parade'),
+            type: 'info' as const,
+            title: lang === 'pl' ? 'Parada Wojskowa!' : 'Grand Military Parade!',
+            message:
+              lang === 'pl'
+                ? '+8% Stabilności, -12% Wyczerpania Wojną, +12 000 Rezerw!'
+                : '+8% Stability, -12% War Exhaustion, +12,000 Manpower!',
+            createdAt: now,
+          },
+          ...state.notifications,
+        ].slice(0, 10),
+      },
+      18,
+      'Military Parade',
+    ),
+  };
+}
+
+export function declareWarOnAll(
+  state: GameState,
+  lang: Language = 'en',
+): { state: GameState; warsDeclared: number; error?: string } {
+  const player = state.countries[state.playerCountryId];
+  if (!player) return { state, warsDeclared: 0, error: 'No active player nation.' };
+
+  const nextCountries = cloneState(state).countries;
+  const p = nextCountries[player.id];
+  let warsDeclared = 0;
+
+  for (const target of Object.values(nextCountries)) {
+    if (target.id === p.id || target.eliminated) continue;
+    if (!p.atWarWith.includes(target.id)) {
+      p.atWarWith.push(target.id);
+      warsDeclared += 1;
+    }
+    if (!target.atWarWith.includes(p.id)) {
+      target.atWarWith.push(p.id);
+    }
+    p.allies = p.allies.filter((id) => id !== target.id);
+    target.allies = target.allies.filter((id) => id !== p.id);
+    p.relations[target.id] = -100;
+    target.relations[p.id] = -100;
+  }
+
+  const now = Date.now();
+  const targetLabel = getWarAllTargetLabel(state.scenarioId, lang);
+  let resultState: GameState = grantCommanderXp(
+    {
+      ...state,
+      countries: nextCountries,
+      chronicle: [
+        {
+          id: createUniqueId(`chr_war_all_${state.totalDays}`),
+          turn: state.turn,
+          day: state.day,
+          year: state.year,
+          monthIndex: state.monthIndex,
+          type: 'war' as const,
+          title: lang === 'pl' ? 'WOJNA TOTALNA ZE ŚWIATEM!' : 'TOTAL GLOBAL WAR DECLARED!',
+          detail: `${p.displayName} declared war on ${warsDeclared} nations simultaneously!`,
+          countryIds: [p.id],
+        },
+        ...state.chronicle,
+      ].slice(0, 120),
+      notifications: [
+        {
+          id: createUniqueId('notif_war_all'),
+          type: 'war' as const,
+          title: lang === 'pl' ? `WOJNA: ${targetLabel}!` : `WAR DECLARED ON ${targetLabel}!`,
+          message:
+            lang === 'pl'
+              ? `${p.displayName} walczy z ${warsDeclared} frakcjami jednocześnie!`
+              : `${p.displayName} is now at war with ${warsDeclared} targets simultaneously!`,
+          createdAt: now,
+        },
+        ...state.notifications,
+      ].slice(0, 10),
+      breakingNews: pushBreakingNews(
+        state.breakingNews,
+        'war',
+        lang === 'pl'
+          ? `PILNE: ${p.displayName} wypowiedział wojnę ${targetLabel} (${warsDeclared})!`
+          : `FLASH: ${p.displayName} declared Total War on ${targetLabel} (${warsDeclared})!`,
+        state,
+      ),
+    },
+    100,
+    'Total Global War',
+  );
+
+  if (resultState.autoPilotEnabled && resultState.gameMode === 'player') {
+    const mob = runAutoPilotCommand(resultState, lang, { allowAirlift: false });
+    resultState = {
+      ...mob.state,
+      autoPilotNextAirliftAt: Date.now() + 5000,
+    };
+  }
+
+  return { state: resultState, warsDeclared };
+}
+
+export function syncActiveMods(state: GameState, mods: CommunityMod[]): GameState {
+  let nextState: GameState = {
+    ...state,
+    activeMods: [...mods],
+  };
+  const modBonuses = getActiveModBonuses(mods);
+  if (modBonuses.mapPreset === 'no_oceans') {
+    const nextProvs = { ...nextState.provinces };
+    for (const [id, p] of Object.entries(nextProvs)) {
+      if (p.seaNeighbors.length > 0) {
+        nextProvs[id] = {
+          ...p,
+          neighbors: Array.from(new Set([...p.neighbors, ...p.seaNeighbors])),
+        };
+      }
+    }
+    nextState = { ...nextState, provinces: nextProvs };
+  }
+  return nextState;
+}
+
+// ============================================================
+// VERSION 7.0 COMMANDER CAPITALS, MASS BUILD, RALLY, CUSTOMIZE & SANDBOX
+// ============================================================
+
+export function moveMainCapital(
+  state: GameState,
+  provinceId: string,
+  lang: Language = 'en',
+): { state: GameState; error?: string } {
+  const player = state.countries[state.playerCountryId];
+  const target = state.provinces[provinceId];
+  if (!player || !target || target.ownerId !== player.id) {
+    return { state, error: 'You must own this province to make it your Main Capital.' };
+  }
+  if (target.isCapital) {
+    return { state, error: 'This province is already your Main Capital.' };
+  }
+  const cost = 15;
+  if (player.treasury < cost) {
+    return { state, error: `Moving Main Capital costs ${cost} PLN.` };
+  }
+
+  const nextProvs: Record<string, ProvinceState> = {};
+  for (const [id, p] of Object.entries(state.provinces)) {
+    if (p.ownerId === player.id && p.isCapital) {
+      nextProvs[id] = { ...p, isCapital: false, isRegionalCapital: true };
+    } else if (id === provinceId) {
+      nextProvs[id] = { ...p, isCapital: true, isRegionalCapital: false };
+    } else {
+      nextProvs[id] = p;
+    }
+  }
+  recomputeSupplyNetwork(nextProvs);
+  const now = Date.now();
+  const capCity = target.capitalCity || target.name;
+
+  return {
+    state: grantCommanderXp(
+      {
+        ...state,
+        countries: {
+          ...state.countries,
+          [player.id]: {
+            ...player,
+            treasury: Number((player.treasury - cost).toFixed(1)),
+            capitalName: capCity,
+            mainCapitalProvinceId: provinceId,
+          },
+        },
+        provinces: nextProvs,
+        mapPulses: [
+          {
+            id: createUniqueId('pulse_cap'),
+            kind: 'recruit' as const,
+            centroid: target.centroid,
+            color: '#FACC15',
+            label: `👑 ${capCity}`,
+            createdAt: now,
+          },
+          ...(state.mapPulses ?? []),
+        ].slice(0, 14),
+        notifications: [
+          {
+            id: createUniqueId('notif_cap_move'),
+            type: 'info' as const,
+            title: lang === 'pl' ? 'Przeniesiono Stolicę Główną 👑' : 'Main Capital Relocated 👑',
+            message: `${capCity} (${target.name})`,
+            createdAt: now,
+          },
+          ...state.notifications,
+        ].slice(0, 10),
+      },
+      15,
+      'Relocated Main Capital',
+    ),
+  };
+}
+
+export function rallyAllArmiesToProvince(
+  state: GameState,
+  targetProvinceId: string,
+  lang: Language = 'en',
+): { state: GameState; ralliedUnits: number; ordersCreated: number; error?: string } {
+  const player = state.countries[state.playerCountryId];
+  const target = state.provinces[targetProvinceId];
+  if (!player || !target || target.ownerId !== player.id) {
+    return { state, ralliedUnits: 0, ordersCreated: 0, error: 'Target must be an owned province.' };
+  }
+  if (player.movementPoints < 1) {
+    return { state, ralliedUnits: 0, ordersCreated: 0, error: 'Requires at least 1 Movement Point (MP).' };
+  }
+
+  const nextProvs = { ...state.provinces };
+  const newOrders: ArmyOrder[] = [];
+  let ralliedUnits = 0;
+
+  for (const prov of Object.values(state.provinces)) {
+    if (prov.ownerId !== player.id || prov.id === targetProvinceId) continue;
+    const total = getTotalUnits(prov.units);
+    if (total <= 0) continue;
+
+    ralliedUnits += total;
+    newOrders.push({
+      id: createUniqueId(`ord_rally_${state.totalDays}_${prov.id}`),
+      countryId: player.id,
+      fromProvinceId: prov.id,
+      toProvinceId: targetProvinceId,
+      units: { ...prov.units },
+      progress: 0,
+      startDay: state.totalDays,
+      durationDays: 2,
+      isAttack: false,
+      isNaval: false,
+      isRail: true,
+      isRally: true,
+    });
+    nextProvs[prov.id] = {
+      ...prov,
+      units: {},
+    };
+  }
+
+  if (newOrders.length === 0 || ralliedUnits === 0) {
+    return { state, ralliedUnits: 0, ordersCreated: 0, error: 'No troops in other provinces to rally.' };
+  }
+
+  const now = Date.now();
+  return {
+    ralliedUnits,
+    ordersCreated: newOrders.length,
+    state: grantCommanderXp(
+      {
+        ...state,
+        countries: {
+          ...state.countries,
+          [player.id]: {
+            ...player,
+            movementPoints: player.movementPoints - 1,
+          },
+        },
+        provinces: nextProvs,
+        orders: [...state.orders, ...newOrders],
+        mapPulses: [
+          {
+            id: createUniqueId('pulse_rally'),
+            kind: 'airlift' as const,
+            centroid: target.centroid,
+            color: '#38BDF8',
+            label: `RALLY ${(ralliedUnits / 1000).toFixed(1)}k`,
+            createdAt: now,
+          },
+          ...(state.mapPulses ?? []),
+        ].slice(0, 14),
+        notifications: [
+          {
+            id: createUniqueId('notif_rally'),
+            type: 'info' as const,
+            title: lang === 'pl' ? 'Mobilizacja Generalna do Celu!' : 'All Armies Rallying!',
+            message:
+              lang === 'pl'
+                ? `${ralliedUnits.toLocaleString()} żołnierzy z ${newOrders.length} prowincji maszeruje do ${target.capitalCity || target.name}.`
+                : `${ralliedUnits.toLocaleString()} troops from ${newOrders.length} provinces marching to ${target.capitalCity || target.name}.`,
+            createdAt: now,
+          },
+          ...state.notifications,
+        ].slice(0, 10),
+      },
+      20,
+      `Rally ${newOrders.length} divisions`,
+    ),
+  };
+}
+
+export function getMassBuildPreview(
+  state: GameState,
+  buildingType: BuildingType,
+): { eligibleIds: string[]; unitCost: number; totalCost: number; blockedReason?: string } {
+  const player = state.countries[state.playerCountryId];
+  const unitCost = BUILDING_COSTS[buildingType];
+  if (!player) return { eligibleIds: [], unitCost, totalCost: 0, blockedReason: 'No active player nation.' };
+
+  if (buildingType === 'missile_silo' && !player.unlockedTechs.includes('mil_missiles')) {
+    return { eligibleIds: [], unitCost, totalCost: 0, blockedReason: 'Requires Precision Ballistic Silos tech.' };
+  }
+  if (
+    (buildingType === 'spaceport' || buildingType === 'nuclear_reactor') &&
+    !player.unlockedTechs.includes('eco_fusion')
+  ) {
+    return { eligibleIds: [], unitCost, totalCost: 0, blockedReason: 'Requires Compact Fusion Reactors tech.' };
+  }
+
+  const eligibleIds = Object.values(state.provinces)
+    .filter((p) => {
+      if (p.ownerId !== player.id) return false;
+      if (p.buildings.includes(buildingType)) return false;
+      if (buildingType === 'coastal_defense' && p.seaNeighbors.length === 0) return false;
+      return true;
+    })
+    .map((p) => p.id);
+
+  return {
+    eligibleIds,
+    unitCost,
+    totalCost: Number((eligibleIds.length * unitCost).toFixed(1)),
+  };
+}
+
+export function massBuildCountry(
+  state: GameState,
+  buildingType: BuildingType,
+  lang: Language = 'en',
+): { state: GameState; builtCount: number; totalSpent: number; error?: string } {
+  const player = state.countries[state.playerCountryId];
+  if (!player) return { state, builtCount: 0, totalSpent: 0, error: 'No active player nation.' };
+
+  const preview = getMassBuildPreview(state, buildingType);
+  if (preview.blockedReason) {
+    return { state, builtCount: 0, totalSpent: 0, error: preview.blockedReason };
+  }
+  if (preview.eligibleIds.length === 0) {
+    return { state, builtCount: 0, totalSpent: 0, error: 'All eligible provinces already have this building.' };
+  }
+  if (player.treasury < preview.unitCost) {
+    return {
+      state,
+      builtCount: 0,
+      totalSpent: 0,
+      error: `Requires at least ${preview.unitCost} PLN to start Mass Build.`,
+    };
+  }
+
+  const maxAffordable = Math.min(
+    preview.eligibleIds.length,
+    Math.floor(player.treasury / preview.unitCost),
+  );
+  const toBuildIds = preview.eligibleIds.slice(0, maxAffordable);
+  const totalSpent = Number((toBuildIds.length * preview.unitCost).toFixed(1));
+
+  const nextProvs = { ...state.provinces };
+  for (const pid of toBuildIds) {
+    const p = nextProvs[pid];
+    nextProvs[pid] = {
+      ...p,
+      buildings: [...p.buildings, buildingType],
+    };
+  }
+  if (buildingType === 'port' || buildingType === 'airbase') {
+    recomputeSupplyNetwork(nextProvs);
+  }
+
+  const now = Date.now();
+  return {
+    builtCount: toBuildIds.length,
+    totalSpent,
+    state: grantCommanderXp(
+      {
+        ...state,
+        countries: {
+          ...state.countries,
+          [player.id]: {
+            ...player,
+            treasury: Number((player.treasury - totalSpent).toFixed(1)),
+          },
+        },
+        provinces: nextProvs,
+        notifications: [
+          {
+            id: createUniqueId('notif_massbuild'),
+            type: 'info' as const,
+            title: lang === 'pl' ? 'Rozbudowa Całego Kraju!' : 'Mass Country Construction!',
+            message:
+              lang === 'pl'
+                ? `Zbudowano ${buildingType} w ${toBuildIds.length} prowincjach (-${totalSpent} PLN).`
+                : `Built ${buildingType} across ${toBuildIds.length} provinces (-${totalSpent} PLN).`,
+            createdAt: now,
+          },
+          ...state.notifications,
+        ].slice(0, 10),
+      },
+      Math.min(60, toBuildIds.length * 6),
+      `Mass Build ${buildingType} x${toBuildIds.length}`,
+    ),
+  };
+}
+
+export function customizePlayerNationLive(
+  state: GameState,
+  updates: {
+    displayName?: string;
+    color?: string;
+    flag?: FlagPattern;
+    customPresidentName?: string;
+    customPresidentTitle?: string;
+    customPresidentPortraitUrl?: string;
+  },
+  lang: Language = 'en',
+): { state: GameState; error?: string } {
+  const player = state.countries[state.playerCountryId];
+  if (!player) return { state, error: 'No active player nation.' };
+
+  const cleanName = updates.displayName?.trim();
+  if (updates.displayName !== undefined && (!cleanName || cleanName.length < 2)) {
+    return { state, error: 'Country name must be at least 2 characters.' };
+  }
+
+  const nextDisplayName = cleanName ?? player.displayName;
+  const nextCountry: CountryState = {
+    ...player,
+    displayName: nextDisplayName,
+    name: cleanName
+      ? {
+          ...player.name,
+          [lang]: nextDisplayName,
+          en: nextDisplayName,
+          pl: nextDisplayName,
+        }
+      : player.name,
+    color: updates.color ?? player.color,
+    flag: updates.flag ?? player.flag,
+    customPresidentName:
+      updates.customPresidentName !== undefined
+        ? updates.customPresidentName.trim() || undefined
+        : player.customPresidentName,
+    customPresidentTitle:
+      updates.customPresidentTitle !== undefined
+        ? updates.customPresidentTitle.trim() || undefined
+        : player.customPresidentTitle,
+    customPresidentPortraitUrl:
+      updates.customPresidentPortraitUrl !== undefined
+        ? updates.customPresidentPortraitUrl.trim() || undefined
+        : player.customPresidentPortraitUrl,
+  };
+
+  const now = Date.now();
+  return {
+    state: {
+      ...state,
+      countries: {
+        ...state.countries,
+        [player.id]: nextCountry,
+      },
+      chronicle: [
+        {
+          id: createUniqueId(`chr_cust_${state.totalDays}`),
+          turn: state.turn,
+          day: state.day,
+          year: state.year,
+          monthIndex: state.monthIndex,
+          type: 'event' as const,
+          title: lang === 'pl' ? 'Reforma Państwa i Symboli' : 'National Identity Updated',
+          detail: `${nextCountry.displayName}${
+            nextCountry.customPresidentName ? ` — ${nextCountry.customPresidentTitle ?? 'Leader'} ${nextCountry.customPresidentName}` : ''
+          }`,
+          countryIds: [player.id],
+        },
+        ...state.chronicle,
+      ].slice(0, 120),
+      notifications: [
+        {
+          id: createUniqueId('notif_cust'),
+          type: 'info' as const,
+          title: lang === 'pl' ? 'Zaktualizowano Kraj i Prezydenta' : 'Nation & Leader Updated',
+          message: `${nextCountry.displayName}`,
+          createdAt: now,
+        },
+        ...state.notifications,
+      ].slice(0, 10),
+    },
+  };
+}
+
+export function addSandboxCountryToState(
+  state: GameState,
+  seed: {
+    id?: string;
+    name: string;
+    capitalName: string;
+    colorHex: string;
+    flag: FlagPattern;
+    lon: number;
+    lat: number;
+    areaKm2: number;
+    troops?: number;
+  },
+  lang: Language = 'en',
+): { state: GameState; countryId: string; provinceId: string; error?: string } {
+  const cleanName = seed.name.trim();
+  if (cleanName.length < 2) {
+    return { state, countryId: '', provinceId: '', error: 'Country name must be at least 2 characters.' };
+  }
+  const lon = Math.max(-175, Math.min(175, Number.isFinite(seed.lon) ? seed.lon : 0));
+  const lat = Math.max(-78, Math.min(82, Number.isFinite(seed.lat) ? seed.lat : 55));
+  const areaKm2 = clampSandboxAreaKm2(seed.areaKm2);
+  const troops = Math.max(2000, Math.round(seed.troops ?? 18000));
+
+  const countryId = seed.id || createUniqueId('SBX');
+  const provinceId = `${countryId}_P0`;
+  const projectedCentroid = projectLonLat(lon, lat) ?? [400, 220];
+  const [cx, cy] = projectedCentroid;
+
+  // Build clickable octagon polygon around [lon, lat]
+  const rx = 22;
+  const ry = 16;
+  const sandboxPolygon: Array<[number, number]> = [];
+  for (let i = 0; i < 8; i++) {
+    const a = (i * Math.PI * 2) / 8;
+    sandboxPolygon.push([
+      Number((cx + Math.cos(a) * rx).toFixed(1)),
+      Number((cy + Math.sin(a) * ry).toFixed(1)),
+    ]);
+  }
+
+  // Link to 3 nearest existing provinces so it can be invaded or marched from immediately
+  const nearest = Object.values(state.provinces)
+    .map((p) => {
+      const dx = p.centroid[0] - cx;
+      const dy = p.centroid[1] - cy;
+      return { id: p.id, d: dx * dx + dy * dy };
+    })
+    .sort((a, b) => a.d - b.d)
+    .slice(0, 3)
+    .map((x) => x.id);
+
+  const nextProvs: Record<string, ProvinceState> = { ...state.provinces };
+  for (const nId of nearest) {
+    const np = nextProvs[nId];
+    if (np) {
+      nextProvs[nId] = {
+        ...np,
+        neighbors: np.neighbors.includes(provinceId) ? np.neighbors : [...np.neighbors, provinceId],
+        seaNeighbors: np.seaNeighbors.includes(provinceId) ? np.seaNeighbors : [...np.seaNeighbors, provinceId],
+      };
+    }
+  }
+
+  const demo = getCountryDemographics('616');
+  const tempC = computeProvinceTemperatureC({
+    centroid: [cx, cy],
+    season: state.season,
+    weather: 'sunny',
+    globalWarmingIndex: state.globalWarmingIndex,
+    nuclearWinterLevel: state.nuclearWinterLevel,
+    provSeedIndex: 7,
+    totalDays: state.totalDays,
+  });
+
+  nextProvs[provinceId] = {
+    id: provinceId,
+    countryOrigId: countryId,
+    originalCountryId: countryId,
+    name: seed.capitalName.trim() || `${cleanName} Heartland`,
+    capitalCity: seed.capitalName.trim() || cleanName,
+    isCapital: true,
+    isRegionalCapital: false,
+    ownerId: countryId,
+    population: 1_500_000,
+    economy: 24,
+    development: 3,
+    happiness: 90,
+    assimilationProgress: 100,
+    religion: demo.religion,
+    religionAdherence: 90,
+    culture: demo.culture,
+    resource: demo.resource,
+    areaKm2,
+    assimilated: true,
+    supplied: true,
+    encircledDays: 0,
+    sandboxPolygon,
+    weather: 'sunny',
+    temperatureC: tempC,
+    buildings: ['barracks', 'fort', 'port'],
+    units: {
+      infantry: Math.round(troops * 0.6),
+      tanks: Math.round(troops * 0.25),
+      explosive_artillery: Math.max(500, Math.round(troops * 0.15)),
+    },
+    neighbors: nearest,
+    seaNeighbors: nearest,
+    centroid: [cx, cy],
+    nuclearDevastation: 0,
+    graffitiTag: null,
+  };
+
+  const newCountry: CountryState = {
+    id: countryId,
+    name: { en: cleanName, pl: cleanName, szl: cleanName, csb: cleanName },
+    displayName: cleanName,
+    capitalName: seed.capitalName.trim() || cleanName,
+    mainCapitalProvinceId: provinceId,
+    color: seed.colorHex || '#10B981',
+    ideology: 'monarchy',
+    flag: seed.flag,
+    isPlayer: false,
+    treasury: 120,
+    manpower: 45000,
+    maxManpower: 150000,
+    researchPoints: 35,
+    stability: 95,
+    warExhaustion: 0,
+    taxRate: 18,
+    budgetSliders: {
+      taxRate: 18,
+      goodsSpending: 8,
+      investmentsSpending: 6,
+      researchSpending: 8,
+      militarySpending: 100,
+    },
+    laws: { ...DEFAULT_NATIONAL_LAWS },
+    movementPoints: 10,
+    maxMovementPoints: 10,
+    diplomacyPoints: 6,
+    maxDiplomacyPoints: 6,
+    tech: { military: 1, economy: 1, logistics: 1 },
+    unlockedTechs: [],
+    techQueue: [],
+    loans: [],
+    spiedUntil: 0,
+    atWarWith: [],
+    allies: [],
+    truceWith: {},
+    nonAggressionWith: {},
+    militaryAccessWith: [],
+    relations: {},
+    guarantees: [],
+    sanctionedBy: [],
+    lendLeaseTo: [],
+    vassalOf: null,
+    vassals: [],
+    vassalTributePct: 22,
+    eliminated: false,
+    nuclearWarheads: 0,
+    orbitalShieldActive: false,
+    spaceColonies: [],
+    megaprojects: [],
+    cabinet: { defense: null, finance: null, science: null, intelligence: null },
+    stockpiles: {
+      energy: 10,
+      oil: 8,
+      gas: 8,
+      steel: 10,
+      uranium: 2,
+      lithium: 3,
+      rare_earths: 4,
+      grain: 14,
+    },
+    goldenAgeDaysLeft: 0,
+    generals: [generateGeneralForCountry(countryId, 'infantry', 1)],
+    religion: demo.religion,
+    religionAdherence: 90,
+    culture: demo.culture,
+    legacyPoints: 15,
+    unlockedLegacyPerks: [],
+  };
+
+  recomputeSupplyNetwork(nextProvs);
+  const now = Date.now();
+  return {
+    countryId,
+    provinceId,
+    state: {
+      ...state,
+      outcome: 'ongoing',
+      countries: {
+        ...state.countries,
+        [countryId]: newCountry,
+      },
+      provinces: nextProvs,
+      mapPulses: [
+        {
+          id: createUniqueId('pulse_sbx'),
+          kind: 'comeback' as const,
+          centroid: [cx, cy] as [number, number],
+          color: seed.colorHex || '#10B981',
+          label: cleanName,
+          createdAt: now,
+        },
+        ...(state.mapPulses ?? []),
+      ].slice(0, 14),
+      chronicle: [
+        {
+          id: createUniqueId(`chr_sbx_${state.totalDays}`),
+          turn: state.turn,
+          day: state.day,
+          year: state.year,
+          monthIndex: state.monthIndex,
+          type: 'event' as const,
+          title: lang === 'pl' ? 'Nowe Państwo Sandbox' : 'New Sandbox Nation Spawned',
+          detail: `${cleanName} (${formatAreaKm2(areaKm2)})`,
+          countryIds: [countryId],
+        },
+        ...state.chronicle,
+      ].slice(0, 120),
+    },
+  };
+}
+
+// ============================================================
+// VERSION 8.0 GEOPOLITICS, NPT, UNIONS, CONVOY, ORBITAL & 1-CLICK UPGRADE
+// ============================================================
+
+export function withdrawFromNpt(
+  state: GameState,
+  lang: Language = 'en',
+): { state: GameState; error?: string } {
+  const player = state.countries[state.playerCountryId];
+  if (!player) return { state, error: 'No active player nation.' };
+  if (!player.nptSignatory || player.nptWithdrawn) {
+    return { state, error: 'Nuclear program is already unrestricted.' };
+  }
+  if (player.diplomacyPoints < 2) {
+    return { state, error: 'Requires 2 Diplomacy Points (DP) to withdraw from NPT.' };
+  }
+
+  const nextCountries = { ...state.countries };
+  const nextRelations = { ...player.relations };
+  for (const c of Object.values(nextCountries)) {
+    if (c.id === player.id || c.eliminated) continue;
+    nextRelations[c.id] = Math.max(-100, (nextRelations[c.id] ?? 0) - 12);
+    nextCountries[c.id] = {
+      ...c,
+      relations: { ...c.relations, [player.id]: Math.max(-100, (c.relations?.[player.id] ?? 0) - 12) },
+    };
+  }
+  nextCountries[player.id] = {
+    ...player,
+    diplomacyPoints: player.diplomacyPoints - 2,
+    nptWithdrawn: true,
+    stability: Math.max(15, player.stability - 4),
+    relations: nextRelations,
+  };
+
+  const now = Date.now();
+  return {
+    state: grantCommanderXp(
+      {
+        ...state,
+        countries: nextCountries,
+        chronicle: [
+          {
+            id: createUniqueId(`chr_npt_${state.totalDays}`),
+            turn: state.turn,
+            day: state.day,
+            year: state.year,
+            monthIndex: state.monthIndex,
+            type: 'nuclear' as const,
+            title: lang === 'pl' ? 'Wypowiedzenie Traktatu NPT' : 'Withdrew from Nuclear Non-Proliferation Treaty',
+            detail: `${player.displayName} withdrew from the NPT to authorize strategic nuclear deterrence.`,
+            countryIds: [player.id],
+          },
+          ...state.chronicle,
+        ].slice(0, 120),
+        notifications: [
+          {
+            id: createUniqueId('notif_npt'),
+            type: 'alert' as const,
+            title: lang === 'pl' ? 'Wycofano z NPT!' : 'NPT Treaty Withdrawn!',
+            message:
+              lang === 'pl'
+                ? 'Program jądrowy odblokowany (-12 relacji światowych).'
+                : 'Nuclear warhead assembly unlocked (-12 global relations).',
+            createdAt: now,
+          },
+          ...state.notifications,
+        ].slice(0, 10),
+        breakingNews: pushBreakingNews(
+          state.breakingNews,
+          'nuclear',
+          lang === 'pl'
+            ? `ALARM NUKLEARNY: ${player.displayName} wypowiedział traktat NPT!`
+            : `NUCLEAR ALERT: ${player.displayName} withdrew from the NPT!`,
+          state,
+        ),
+      },
+      25,
+      'Withdrew from NPT',
+    ),
+  };
+}
+
+export function requestRomanianConvoy(
+  state: GameState,
+  lang: Language = 'en',
+): { state: GameState; error?: string } {
+  const poland = state.countries['616'];
+  const romania = state.countries['642'];
+  if (!poland || poland.eliminated || !romania || romania.eliminated) {
+    return { state, error: 'Romania–Poland corridor unavailable.' };
+  }
+  if (state.romaniaConvoyUsed) {
+    return { state, error: 'Romanian ammunition convoy already delivered this campaign.' };
+  }
+
+  const polProvs = Object.values(state.provinces).filter((p) => p.ownerId === '616');
+  const romProvs = Object.values(state.provinces).filter((p) => p.ownerId === '642');
+  const polTarget = polProvs.find((p) => p.isCapital) ?? polProvs[0];
+  const romOrigin = romProvs.find((p) => p.isCapital) ?? romProvs[0];
+  if (!polTarget || !romOrigin) {
+    return { state, error: 'Missing corridor provinces.' };
+  }
+
+  const now = Date.now();
+  const convoy: SupplyConvoyVisual = {
+    id: createUniqueId('conv_ro_pl'),
+    fromCountryId: '642',
+    toCountryId: '616',
+    fromCentroid: romOrigin.centroid,
+    toCentroid: polTarget.centroid,
+    label: lang === 'pl' ? 'Konwój Amunicyjny RO→PL' : 'Romania → Poland Ammo Convoy',
+    createdAt: now,
+  };
+
+  return {
+    state: grantCommanderXp(
+      {
+        ...state,
+        romaniaConvoyUsed: true,
+        countries: {
+          ...state.countries,
+          '616': {
+            ...poland,
+            treasury: Number((poland.treasury + 28).toFixed(1)),
+            manpower: Math.min(poland.maxManpower, poland.manpower + 12000),
+            stockpiles: {
+              ...poland.stockpiles,
+              steel: (poland.stockpiles.steel ?? 0) + 10,
+              oil: (poland.stockpiles.oil ?? 0) + 8,
+            },
+            relations: { ...poland.relations, '642': Math.min(100, (poland.relations?.['642'] ?? 0) + 25) },
+          },
+          '642': {
+            ...romania,
+            relations: { ...romania.relations, '616': Math.min(100, (romania.relations?.['616'] ?? 0) + 25) },
+          },
+        },
+        provinces: {
+          ...state.provinces,
+          [polTarget.id]: {
+            ...polTarget,
+            units: {
+              ...polTarget.units,
+              infantry: (polTarget.units.infantry ?? 0) + 8500,
+              artillery: (polTarget.units.artillery ?? 0) + 2500,
+            },
+          },
+        },
+        convoyVisuals: [convoy, ...(state.convoyVisuals ?? [])].slice(0, 8),
+        mapPulses: [
+          {
+            id: createUniqueId('pulse_convoy'),
+            kind: 'airlift' as const,
+            centroid: polTarget.centroid,
+            color: '#FBBF24',
+            label: 'RO → PL +11k',
+            createdAt: now,
+          },
+          ...(state.mapPulses ?? []),
+        ].slice(0, 14),
+        chronicle: [
+          {
+            id: createUniqueId(`chr_convoy_${state.totalDays}`),
+            turn: state.turn,
+            day: state.day,
+            year: state.year,
+            monthIndex: state.monthIndex,
+            type: 'alliance' as const,
+            title: lang === 'pl' ? 'Rumuński Konwój Amunicji (1939)' : 'Romanian Bridgehead Supply Convoy',
+            detail:
+              lang === 'pl'
+                ? 'Rumunia przesłała amunicję, złoto (+28 PLN) i 11 000 żołnierzy do Polski!'
+                : 'Romania delivered emergency munitions (+11,000 troops, +28 PLN) via the Romanian Bridgehead!',
+            countryIds: ['642', '616'],
+          },
+          ...state.chronicle,
+        ].slice(0, 120),
+        notifications: [
+          {
+            id: createUniqueId('notif_convoy'),
+            type: 'aid' as const,
+            title: lang === 'pl' ? 'Konwój z Rumunii! 🇷🇴→🇵🇱' : 'Romanian Ammo Convoy! 🇷🇴→🇵🇱',
+            message: '+11,000 troops & +28 PLN delivered to Poland!',
+            createdAt: now,
+          },
+          ...state.notifications,
+        ].slice(0, 10),
+      },
+      25,
+      'Romanian Supply Convoy',
+    ),
+  };
+}
+
+export function secedeFromUnion(
+  state: GameState,
+  lang: Language = 'en',
+): { state: GameState; error?: string } {
+  const player = state.countries[state.playerCountryId];
+  if (!player) return { state, error: 'No active player nation.' };
+  if (!player.unionId) return { state, error: 'Your nation is not part of a supranational union.' };
+  if (player.diplomacyPoints < 1) return { state, error: 'Requires 1 Diplomacy Point (DP).' };
+
+  const oldUnion = player.unionName ?? player.unionId;
+  const now = Date.now();
+  return {
+    state: grantCommanderXp(
+      {
+        ...state,
+        countries: {
+          ...state.countries,
+          [player.id]: {
+            ...player,
+            diplomacyPoints: player.diplomacyPoints - 1,
+            unionId: undefined,
+            unionName: undefined,
+            stability: Math.min(100, player.stability + 4),
+          },
+        },
+        chronicle: [
+          {
+            id: createUniqueId(`chr_secede_${state.totalDays}`),
+            turn: state.turn,
+            day: state.day,
+            year: state.year,
+            monthIndex: state.monthIndex,
+            type: 'event' as const,
+            title: lang === 'pl' ? 'Wystąpienie z Unii' : 'Seceded from Supranational Union',
+            detail: `${player.displayName} declared sovereign independence from ${oldUnion}.`,
+            countryIds: [player.id],
+          },
+          ...state.chronicle,
+        ].slice(0, 120),
+        notifications: [
+          {
+            id: createUniqueId('notif_secede'),
+            type: 'info' as const,
+            title: lang === 'pl' ? 'Opuszczono Unię' : 'Seceded from Union',
+            message: `${player.displayName} ← ${oldUnion}`,
+            createdAt: now,
+          },
+          ...state.notifications,
+        ].slice(0, 10),
+      },
+      15,
+      'Union Secession',
+    ),
+  };
+}
+
+export function getUnionInviteChancePct(state: GameState, targetCountryId: string): number {
+  const player = state.countries[state.playerCountryId];
+  const target = state.countries[targetCountryId];
+  if (!player || !target || target.eliminated || player.atWarWith.includes(target.id)) return 0;
+  const rel = player.relations?.[target.id] ?? 0;
+  const allyBonus = player.allies.includes(target.id) ? 25 : 0;
+  const summaryMap = computeCountrySummaries(state);
+  const playerScore = summaryMap[player.id]?.powerScore ?? 1000;
+  const targetScore = Math.max(100, summaryMap[target.id]?.powerScore ?? 1000);
+  const powerBonus = playerScore >= targetScore * 1.5 ? 20 : playerScore >= targetScore ? 10 : -15;
+  const raw = 35 + Math.round(rel * 0.4) + allyBonus + powerBonus;
+  return Math.max(5, Math.min(95, raw));
+}
+
+export function inviteToUnion(
+  state: GameState,
+  targetCountryId: string,
+  lang: Language = 'en',
+): { state: GameState; accepted: boolean; chancePct: number; error?: string } {
+  const player = state.countries[state.playerCountryId];
+  const target = state.countries[targetCountryId];
+  if (!player || !target || target.id === player.id || target.eliminated) {
+    return { state, accepted: false, chancePct: 0, error: 'Invalid target nation.' };
+  }
+  if (player.atWarWith.includes(target.id)) {
+    return { state, accepted: false, chancePct: 0, error: 'Cannot invite an enemy at war into your union.' };
+  }
+  if (player.diplomacyPoints < 1) {
+    return { state, accepted: false, chancePct: 0, error: 'Requires 1 Diplomacy Point (DP).' };
+  }
+
+  const chancePct = getUnionInviteChancePct(state, targetCountryId);
+  const accepted = chancePct >= 50 || player.allies.includes(target.id);
+  const unionId = player.unionId || `union_${player.id}`;
+  const unionName = player.unionName || `${player.displayName} Union`;
+  const now = Date.now();
+
+  if (!accepted) {
+    return {
+      accepted: false,
+      chancePct,
+      error:
+        lang === 'pl'
+          ? `${target.displayName} odrzucił zaproszenie do Unii (${chancePct}% szans — popraw relacje lub zawrzyj sojusz).`
+          : `${target.displayName} declined Union invitation (${chancePct}% chance — improve relations or ally first).`,
+      state: {
+        ...state,
+        countries: {
+          ...state.countries,
+          [player.id]: {
+            ...player,
+            diplomacyPoints: player.diplomacyPoints - 1,
+          },
+        },
+      },
+    };
+  }
+
+  return {
+    accepted: true,
+    chancePct,
+    state: grantCommanderXp(
+      {
+        ...state,
+        countries: {
+          ...state.countries,
+          [player.id]: {
+            ...player,
+            diplomacyPoints: player.diplomacyPoints - 1,
+            unionId,
+            unionName,
+            allies: player.allies.includes(target.id) ? player.allies : [...player.allies, target.id],
+            relations: { ...player.relations, [target.id]: Math.min(100, (player.relations?.[target.id] ?? 0) + 25) },
+          },
+          [target.id]: {
+            ...target,
+            unionId,
+            unionName,
+            allies: target.allies.includes(player.id) ? target.allies : [...target.allies, player.id],
+            relations: { ...target.relations, [player.id]: Math.min(100, (target.relations?.[player.id] ?? 0) + 25) },
+          },
+        },
+        chronicle: [
+          {
+            id: createUniqueId(`chr_uinv_${state.totalDays}`),
+            turn: state.turn,
+            day: state.day,
+            year: state.year,
+            monthIndex: state.monthIndex,
+            type: 'alliance' as const,
+            title: lang === 'pl' ? 'Nowy Członek Unii' : 'Joined Supranational Union',
+            detail: `${target.displayName} joined ${unionName} (${chancePct}% probability).`,
+            countryIds: [player.id, target.id],
+          },
+          ...state.chronicle,
+        ].slice(0, 120),
+        notifications: [
+          {
+            id: createUniqueId('notif_uinv'),
+            type: 'alliance' as const,
+            title: lang === 'pl' ? 'Dołączono do Unii!' : 'Union Member Admitted!',
+            message: `${target.displayName} → ${unionName} (${chancePct}%)`,
+            createdAt: now,
+          },
+          ...state.notifications,
+        ].slice(0, 10),
+      },
+      25,
+      `Union Invited ${target.displayName}`,
+    ),
+  };
+}
+
+export function launchOrbitalMeteorStrike(
+  state: GameState,
+  targetCountryId: string,
+  lang: Language = 'en',
+): { state: GameState; error?: string } {
+  const player = state.countries[state.playerCountryId];
+  const target = state.countries[targetCountryId];
+  if (!player || !target || target.id === player.id || target.eliminated) {
+    return { state, error: 'Select a valid active target nation.' };
+  }
+  const hasOrbital =
+    player.unlockedTechs.includes('log_orbital_shields') ||
+    player.unlockedTechs.includes('eco_offworld_mining') ||
+    player.spaceColonies.length > 0;
+  if (!hasOrbital) {
+    return { state, error: 'Unlock Orbital Laser Shields / Off-World Mining or fund a Space Colony first.' };
+  }
+  const cost = 95;
+  if (player.treasury < cost) {
+    return { state, error: `Orbital Meteor Strike requires ${cost} PLN.` };
+  }
+
+  const targetProvs = Object.values(state.provinces).filter((p) => p.ownerId === target.id);
+  const centerProv = targetProvs.find((p) => p.isCapital) ?? targetProvs[0];
+  if (!centerProv) return { state, error: 'Target has no provinces.' };
+
+  const nextProvs = { ...state.provinces };
+  for (const tp of targetProvs.slice(0, 4)) {
+    nextProvs[tp.id] = {
+      ...tp,
+      units: scaleUnits(tp.units, 0.45),
+      economy: Math.max(0.5, Number((tp.economy * 0.85).toFixed(2))),
+    };
+  }
+
+  const now = Date.now();
+  const explosion: OrbitalExplosionVisual = {
+    id: createUniqueId('orb_met'),
+    kind: 'meteor',
+    centroid: centerProv.centroid,
+    targetCountryId: target.id,
+    label: lang === 'pl' ? 'METEOR ORBITALNY!' : 'ORBITAL METEOR!',
+    createdAt: now,
+  };
+
+  return {
+    state: grantCommanderXp(
+      {
+        ...state,
+        provinces: nextProvs,
+        countries: {
+          ...state.countries,
+          [player.id]: {
+            ...player,
+            treasury: Number((player.treasury - cost).toFixed(1)),
+          },
+          [target.id]: {
+            ...target,
+            stability: Math.max(15, target.stability - 18),
+          },
+        },
+        orbitalExplosions: [explosion, ...(state.orbitalExplosions ?? [])].slice(0, 6),
+        mapPulses: [
+          {
+            id: createUniqueId('pulse_met'),
+            kind: 'explosion' as const,
+            centroid: centerProv.centroid,
+            color: '#F97316',
+            label: '☄️ METEOR',
+            createdAt: now,
+          },
+          ...(state.mapPulses ?? []),
+        ].slice(0, 14),
+        chronicle: [
+          {
+            id: createUniqueId(`chr_met_${state.totalDays}`),
+            turn: state.turn,
+            day: state.day,
+            year: state.year,
+            monthIndex: state.monthIndex,
+            type: 'space' as const,
+            title: lang === 'pl' ? 'Uderzenie Meteorytem Orbitalnym!' : 'Orbital Kinetic Meteor Impact!',
+            detail: `${player.displayName} dropped kinetic tungsten/asteroid barrage on ${target.displayName} (-55% garrisons).`,
+            countryIds: [player.id, target.id],
+          },
+          ...state.chronicle,
+        ].slice(0, 120),
+        notifications: [
+          {
+            id: createUniqueId('notif_met'),
+            type: 'war' as const,
+            title: lang === 'pl' ? 'Meteor Orbitalny Uderzył! ☄️' : 'Orbital Meteor Impact! ☄️',
+            message: `${target.displayName} garrisons shattered (-55%)!`,
+            createdAt: now,
+          },
+          ...state.notifications,
+        ].slice(0, 10),
+        breakingNews: pushBreakingNews(
+          state.breakingNews,
+          'space',
+          lang === 'pl'
+            ? `ORBITA: ${player.displayName} zrzucił meteor na ${target.displayName}!`
+            : `ORBITAL STRIKE: ${player.displayName} bombarded ${target.displayName} with kinetic meteors!`,
+          state,
+        ),
+      },
+      65,
+      `Orbital Meteor (${target.displayName})`,
+    ),
+  };
+}
+
+export function launchCosmicMegaBomb(
+  state: GameState,
+  targetCountryId: string,
+  lang: Language = 'en',
+): { state: GameState; error?: string } {
+  const player = state.countries[state.playerCountryId];
+  const target = state.countries[targetCountryId];
+  if (!player || !target || target.id === player.id || target.eliminated) {
+    return { state, error: 'Select a valid active target nation.' };
+  }
+  const hasCosmic =
+    player.unlockedTechs.includes('eco_antimatter_900099') ||
+    player.unlockedTechs.includes('mil_mechs_900099') ||
+    player.unlockedTechs.includes('log_lunar_mars') ||
+    player.spaceColonies.length >= 2;
+  if (!hasCosmic) {
+    return { state, error: 'Unlock Lunar/Mars Colonization or 2+ Space Colonies first.' };
+  }
+  const cost = 180;
+  if (player.treasury < cost) {
+    return { state, error: `Cosmic Mega-Bomb requires ${cost} PLN.` };
+  }
+
+  const targetProvs = Object.values(state.provinces).filter((p) => p.ownerId === target.id);
+  const centerProv = targetProvs.find((p) => p.isCapital) ?? targetProvs[0];
+  if (!centerProv) return { state, error: 'Target has no provinces.' };
+
+  const nextProvs = { ...state.provinces };
+  for (const tp of targetProvs) {
+    nextProvs[tp.id] = {
+      ...tp,
+      ownerId: player.id,
+      isCapital: false,
+      isRegionalCapital: tp.isCapital ? true : tp.isRegionalCapital,
+      assimilated: tp.originalCountryId === player.id,
+      units: scaleUnits(tp.units, 0.25),
+      nuclearDevastation: Math.min(100, (tp.nuclearDevastation ?? 0) + 45),
+    };
+  }
+  recomputeSupplyNetwork(nextProvs);
+
+  const nextCountries = cloneState(state).countries;
+  const updatedPlayer = nextCountries[player.id];
+  const eliminatedTarget = nextCountries[target.id];
+  if (updatedPlayer) {
+    updatedPlayer.treasury = Number((updatedPlayer.treasury - cost).toFixed(1));
+    updatedPlayer.atWarWith = updatedPlayer.atWarWith.filter((id) => id !== target.id);
+    updatedPlayer.allies = updatedPlayer.allies.filter((id) => id !== target.id);
+    updatedPlayer.vassals = updatedPlayer.vassals.filter((id) => id !== target.id);
+  }
+  if (eliminatedTarget) {
+    eliminatedTarget.eliminated = true;
+    eliminatedTarget.atWarWith = [];
+    eliminatedTarget.allies = [];
+    eliminatedTarget.stability = 0;
+  }
+  for (const other of Object.values(nextCountries)) {
+    if (other.id !== target.id) {
+      other.atWarWith = other.atWarWith.filter((id) => id !== target.id);
+      other.allies = other.allies.filter((id) => id !== target.id);
+      other.vassals = other.vassals.filter((id) => id !== target.id);
+    }
+  }
+
+  const totalAfter = Object.keys(nextProvs).length;
+  const playerOwnedAfter = Object.values(nextProvs).filter((p) => p.ownerId === player.id).length;
+  const outcomeAfter =
+    state.gameMode === 'player' && totalAfter > 0 && playerOwnedAfter >= totalAfter
+      ? 'victory'
+      : state.outcome;
+
+  const now = Date.now();
+  const explosion: OrbitalExplosionVisual = {
+    id: createUniqueId('orb_mega'),
+    kind: 'mega_bomb',
+    centroid: centerProv.centroid,
+    targetCountryId: target.id,
+    label: lang === 'pl' ? 'MEGA BOMBA KOSMICZNA!' : 'COSMIC MEGA-BOMB!',
+    createdAt: now,
+  };
+
+  return {
+    state: grantCommanderXp(
+      {
+        ...state,
+        provinces: nextProvs,
+        nuclearWinterLevel: Math.min(100, state.nuclearWinterLevel + 15),
+        countries: nextCountries,
+        outcome: outcomeAfter,
+        orbitalExplosions: [explosion, ...(state.orbitalExplosions ?? [])].slice(0, 6),
+        mapPulses: [
+          {
+            id: createUniqueId('pulse_mega'),
+            kind: 'nuclear' as const,
+            centroid: centerProv.centroid,
+            color: '#C084FC',
+            label: '💥 100% ANNEX',
+            createdAt: now,
+          },
+          ...(state.mapPulses ?? []),
+        ].slice(0, 14),
+        chronicle: [
+          {
+            id: createUniqueId(`chr_mega_${state.totalDays}`),
+            turn: state.turn,
+            day: state.day,
+            year: state.year,
+            monthIndex: state.monthIndex,
+            type: 'nuclear' as const,
+            title: lang === 'pl' ? 'Kosmiczna Mega Bomba — 100% Aneksji!' : 'Cosmic Mega-Bomb — Total Annexation!',
+            detail: `${player.displayName} annexed 100% of ${target.displayName} (${targetProvs.length} provinces) in one cosmic strike!`,
+            countryIds: [player.id, target.id],
+          },
+          ...state.chronicle,
+        ].slice(0, 120),
+        notifications: [
+          {
+            id: createUniqueId('notif_mega'),
+            type: 'war' as const,
+            title: lang === 'pl' ? 'Kosmiczna Mega Bomba — Podbój 100%! 💥' : 'Cosmic Mega-Bomb — 100% Annexed! 💥',
+            message:
+              lang === 'pl'
+                ? `${target.displayName} skapitulował natychmiast (${targetProvs.length} prowincji przejętych)!`
+                : `${target.displayName} annexed in full (${targetProvs.length} provinces captured)!`,
+            createdAt: now,
+          },
+          ...state.notifications,
+        ].slice(0, 10),
+        breakingNews: pushBreakingNews(
+          state.breakingNews,
+          'space',
+          lang === 'pl'
+            ? `SUPERBROŃ: ${player.displayName} anektował 100% ${target.displayName} Kosmiczną Mega Bombą!`
+            : `SUPERWEAPON: ${player.displayName} annexed 100% of ${target.displayName} with a Cosmic Mega-Bomb!`,
+          state,
+        ),
+      },
+      120,
+      `Cosmic Mega-Bomb (${target.displayName})`,
+    ),
+  };
+}
+
+export function upgradeEverythingCountry(
+  state: GameState,
+  lang: Language = 'en',
+): { state: GameState; upgradedCount: number; totalSpent: number; error?: string } {
+  const player = state.countries[state.playerCountryId];
+  if (!player) return { state, upgradedCount: 0, totalSpent: 0, error: 'No active player nation.' };
+
+  const owned = Object.values(state.provinces).filter((p) => p.ownerId === player.id);
+  if (owned.length === 0) return { state, upgradedCount: 0, totalSpent: 0, error: 'No provinces owned.' };
+
+  let budget = player.treasury;
+  let upgradedCount = 0;
+  let totalSpent = 0;
+  const nextProvs = { ...state.provinces };
+
+  const priorityBuildings: BuildingType[] = ['factory', 'workshop', 'farm', 'barracks', 'railway', 'university'];
+
+  for (const prov of owned) {
+    let p = { ...prov, buildings: [...prov.buildings] };
+    let changed = false;
+
+    if (budget >= 10) {
+      budget -= 10;
+      totalSpent += 10;
+      p.development = Number(((p.development ?? 1) + 0.5).toFixed(2));
+      p.economy = Number((p.economy + 0.45).toFixed(2));
+      p.happiness = Math.min(100, (p.happiness ?? 75) + 5);
+      changed = true;
+    }
+
+    for (const b of priorityBuildings) {
+      if (p.buildings.includes(b)) continue;
+      const bCost = BUILDING_COSTS[b];
+      if (budget >= bCost) {
+        budget -= bCost;
+        totalSpent += bCost;
+        p.buildings.push(b);
+        changed = true;
+        break;
+      }
+    }
+
+    if (changed) {
+      nextProvs[p.id] = p;
+      upgradedCount += 1;
+    }
+  }
+
+  if (upgradedCount === 0) {
+    return { state, upgradedCount: 0, totalSpent: 0, error: 'Insufficient treasury (PLN) to upgrade provinces.' };
+  }
+
+  const now = Date.now();
+  return {
+    upgradedCount,
+    totalSpent: Number(totalSpent.toFixed(1)),
+    state: grantCommanderXp(
+      {
+        ...state,
+        provinces: nextProvs,
+        countries: {
+          ...state.countries,
+          [player.id]: {
+            ...player,
+            treasury: Number(budget.toFixed(1)),
+          },
+        },
+        notifications: [
+          {
+            id: createUniqueId('notif_upgall'),
+            type: 'info' as const,
+            title: lang === 'pl' ? 'Ulepszono Wszystko! ⚡' : 'Empire-Wide Upgrade Complete! ⚡',
+            message:
+              lang === 'pl'
+                ? `Zmodernizowano ${upgradedCount} prowincji (-${totalSpent.toFixed(1)} PLN).`
+                : `Upgraded ${upgradedCount} provinces (-${totalSpent.toFixed(1)} PLN).`,
+            createdAt: now,
+          },
+          ...state.notifications,
+        ].slice(0, 10),
+      },
+      Math.min(80, upgradedCount * 5),
+      `Upgrade Everything x${upgradedCount}`,
+    ),
+  };
+}
+

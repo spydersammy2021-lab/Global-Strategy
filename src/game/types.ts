@@ -1,4 +1,6 @@
-export type Language = 'en' | 'pl' | 'szl' | 'csb';
+export type CoreLanguage = 'en' | 'pl' | 'szl' | 'csb';
+export type Language = CoreLanguage | 'de' | 'uk' | 'fr' | 'es';
+export type LocalizedText = Record<CoreLanguage, string> & Partial<Record<Exclude<Language, CoreLanguage>, string>>;
 
 export type RankId = 'rekrut' | 'kapitan' | 'general' | 'marszalek';
 
@@ -18,7 +20,7 @@ export type PerformanceMode = 'auto' | 'ultra' | 'medium' | 'light';
 
 export type EffectiveTier = 'ultra' | 'medium' | 'light';
 
-export type SimSpeed = 1 | 2 | 3 | 5;
+export type SimSpeed = 1 | 2 | 3 | 5 | 10;
 
 export type FpsLimit = 60 | 120 | 144 | 165 | 240 | 'unlimited';
 
@@ -27,12 +29,16 @@ export type AiAggressiveness = 'friendly' | 'normal' | 'aggressive' | 'hyper';
 export type MapOverlayMode =
   | 'political'
   | 'thermal'
+  | 'war_intensity'
   | 'religions'
   | 'cultures'
   | 'economy'
   | 'resources'
   | 'diplomacy'
   | 'logistics';
+
+export type ProvinceScaleMode = 'small' | 'standard' | 'large';
+export type ContinentModelId = '7_continents' | '6_eurasia' | '8_blocs' | '5_geo';
 
 export type DifficultyId =
   | 'very_easy_plus'
@@ -49,7 +55,24 @@ export type DifficultyId =
   | 'world_conquest'
   | 'auto_pilot';
 
-export type ScenarioId = '2026' | 'sandbox' | '1939' | '1918' | '1619' | '1410' | '966';
+export type ScenarioId =
+  | '900099'
+  | '2077'
+  | '2026'
+  | 'sandbox'
+  | 'no_oceans'
+  | 'global_hegemony'
+  | 'world_unions'
+  | 'ussr_vs_polish_union'
+  | 'battle_of_continents'
+  | 'planetary_worlds'
+  | '1989'
+  | '1939'
+  | '1918'
+  | '1914'
+  | '1619'
+  | '1410'
+  | '966';
 
 export type IdeologyId = 'democracy' | 'republic' | 'monarchy' | 'technocracy' | 'autocracy';
 
@@ -104,14 +127,24 @@ export type ResourceKind =
 export type UnitType =
   | 'infantry'
   | 'tanks'
+  | 'heavy_tanks'
   | 'rocket_artillery'
+  | 'explosive_artillery'
+  | 'thermobaric_artillery'
+  | 'mlrs_launchers'
+  | 'railgun'
   | 'anti_air'
   | 'aviation'
+  | 'stealth_fighters'
+  | 'combat_drones'
   | 'naval_fleet'
+  | 'nuclear_submarines'
   | 'armored_train'
   | 'archers'
   | 'cavalry'
-  | 'artillery';
+  | 'artillery'
+  | 'orbital_mech'
+  | 'antimatter_lance';
 
 export type CustomUnitCategory = UnitType;
 
@@ -133,7 +166,7 @@ export type BuildingType =
   | 'missile_silo'
   | 'spaceport';
 
-export type CommodityId = 'energy' | 'steel' | 'rare_earths' | 'grain';
+export type CommodityId = 'energy' | 'oil' | 'gas' | 'steel' | 'uranium' | 'lithium' | 'rare_earths' | 'grain';
 
 export type CabinetRole = 'defense' | 'finance' | 'science' | 'intelligence';
 export type MinisterRole = CabinetRole;
@@ -144,9 +177,16 @@ export type MegaprojectId =
   | 'fusion_core'
   | 'deep_ocean_arcology';
 
-export type BlackOpType = 'sabotage' | 'foment_rebels' | 'steal_tech' | 'graffiti_vandalism';
+export type BlackOpType =
+  | 'sabotage'
+  | 'foment_rebels'
+  | 'steal_tech'
+  | 'graffiti_vandalism'
+  | 'bribe_general'
+  | 'counter_intelligence'
+  | 'coup';
 
-export type StraitBlockadeId = 'baltic' | 'gibraltar' | 'suez' | 'malacca';
+export type StraitBlockadeId = 'baltic' | 'gibraltar' | 'suez' | 'bosporus' | 'malacca' | 'panama' | 'bering';
 
 export type TechBranch = 'military' | 'economy' | 'logistics';
 
@@ -156,16 +196,58 @@ export type TechNodeId =
   | 'mil_aerospace'
   | 'mil_missiles'
   | 'mil_thermonuclear'
+  | 'mil_mechs_900099'
   | 'eco_guilds'
   | 'eco_banking'
   | 'eco_automation'
   | 'eco_fusion'
   | 'eco_offworld_mining'
+  | 'eco_antimatter_900099'
   | 'log_supply'
   | 'log_naval_corridors'
   | 'log_orbital_shields'
   | 'log_lunar_mars'
-  | 'log_europa_ocean';
+  | 'log_europa_ocean'
+  | 'log_dyson_900099';
+
+export interface NationalLaws {
+  conscription: 'volunteer' | 'limited' | 'total_mobilization';
+  economy: 'free_market' | 'mixed' | 'war_economy';
+  trade: 'open_borders' | 'mercantile' | 'embargo';
+  press: 'free_press' | 'patriotic' | 'state_controlled';
+  spaceFunding: 'minimal' | 'standard' | 'hyper_apollo';
+}
+
+export interface SandboxCountrySeed {
+  id: string;
+  name: string;
+  capitalName: string;
+  colorHex: string;
+  flag: FlagPattern;
+  lon: number;
+  lat: number;
+  areaKm2: number;
+  troops: number;
+}
+
+export interface CommunityMod {
+  id: string;
+  name: string;
+  author: string;
+  version: string;
+  category: 'units' | 'events' | 'economy' | 'laws' | 'nations' | 'overhaul';
+  description: string;
+  status: 'approved' | 'pending_approval' | 'rejected';
+  enabled: boolean;
+  incomeBonusPct?: number;
+  attackBonusPct?: number;
+  researchBonusPct?: number;
+  mapPreset?: 'standard' | 'no_oceans' | 'europe_only' | 'fantasy';
+  customCountries?: SandboxCountrySeed[];
+  areaScaleKm2?: number;
+  payloadJson?: string;
+  submittedAt: number;
+}
 
 export type FlagEmblemKind =
   | 'none'
@@ -237,7 +319,7 @@ export interface FlagPattern {
 export interface CountryMeta {
   id: string;
   alpha2: string;
-  name: Record<Language, string>;
+  name: LocalizedText;
   areaKm2: number;
   populationM: number;
   color: string;
@@ -309,6 +391,7 @@ export interface ProvinceState {
   name: string;
   capitalCity?: string;
   isCapital: boolean;
+  isRegionalCapital?: boolean;
   ownerId: string;
   population: number;
   economy: number;
@@ -321,6 +404,9 @@ export interface ProvinceState {
   resource: ResourceKind;
   areaKm2: number;
   assimilated: boolean;
+  supplied?: boolean;
+  encircledDays?: number;
+  sandboxPolygon?: Array<[number, number]>;
   weather: WeatherKind;
   temperatureC: number;
   buildings: BuildingType[];
@@ -353,8 +439,8 @@ export interface MarketState {
 export interface MinisterChoice {
   id: string;
   role: CabinetRole;
-  name: Record<Language, string>;
-  bonusText: Record<Language, string>;
+  name: LocalizedText;
+  bonusText: LocalizedText;
   attackBonus?: number;
   economyBonus?: number;
   researchBonus?: number;
@@ -373,7 +459,7 @@ export interface CustomUnitBlueprint {
 
 export interface CountryState {
   id: string;
-  name: Record<Language, string>;
+  name: LocalizedText;
   displayName: string;
   capitalName?: string;
   color: string;
@@ -385,8 +471,10 @@ export interface CountryState {
   maxManpower: number;
   researchPoints: number;
   stability: number;
+  warExhaustion?: number; // 0..100
   taxRate: number;
   budgetSliders: BudgetSliders;
+  laws?: NationalLaws;
   movementPoints: number;
   maxMovementPoints: number;
   diplomacyPoints: number;
@@ -412,6 +500,7 @@ export interface CountryState {
   vassalOf: string | null;
   vassals: string[];
   vassalTributePct: number;
+  aggressiveExpansion?: number;
   eliminated: boolean;
   nextElectionDay?: number;
   nuclearWarheads: number;
@@ -429,6 +518,15 @@ export interface CountryState {
   unlockedLegacyPerks: string[];
   reformedEmpireId?: string | null;
   resurrectedFaithId?: ReligionId | null;
+  mainCapitalProvinceId?: string;
+  customPresidentName?: string;
+  customPresidentTitle?: string;
+  customPresidentPortraitUrl?: string;
+  leaderId?: string;
+  unionId?: string;
+  unionName?: string;
+  nptSignatory?: boolean;
+  nptWithdrawn?: boolean;
 }
 
 export interface ArmyOrder {
@@ -444,6 +542,7 @@ export interface ArmyOrder {
   isNaval: boolean;
   isRail?: boolean;
   isAirlift?: boolean;
+  isRally?: boolean;
 }
 
 export interface AirliftOrderVisual {
@@ -461,7 +560,7 @@ export type AirliftVisual = AirliftOrderVisual;
 export interface MapPulseEvent {
   id: string;
   centroid: [number, number];
-  kind: 'recruit' | 'battle' | 'airlift' | 'climate' | 'comeback' | 'nuclear' | 'graffiti';
+  kind: 'recruit' | 'battle' | 'airlift' | 'climate' | 'comeback' | 'nuclear' | 'graffiti' | 'explosion';
   color: string;
   label?: string;
   createdAt: number;
@@ -591,6 +690,7 @@ export interface CustomScenarioConfig {
   id: string;
   name: string;
   baseScenarioId: ScenarioId;
+  customStartYear?: number;
   provinceOwnerOverrides: Record<string, string>;
   treasuryOverrides: Record<string, number>;
   armyMultipliers: Record<string, number>;
@@ -619,6 +719,15 @@ export interface GameNotification {
   createdAt: number;
 }
 
+export interface BreakingNewsItem {
+  id: string;
+  category: 'war' | 'coup' | 'peace' | 'nuclear' | 'space' | 'alliance' | 'event';
+  headline: string;
+  year: number;
+  monthIndex: number;
+  createdAt: number;
+}
+
 export interface BudgetBreakdown {
   taxIncome: number;
   factoryAndPortIncome: number;
@@ -632,13 +741,56 @@ export interface BudgetBreakdown {
   netPerTurn: number;
 }
 
+export interface TradeLogEntry {
+  id: string;
+  commodity: CommodityId;
+  side: 'buy' | 'sell';
+  qty: number;
+  unitPrice: number;
+  totalPln: number;
+  turn: number;
+  year: number;
+  monthIndex: number;
+}
+
+export interface AiSpeechBubble {
+  id: string;
+  countryId: string;
+  centroid: [number, number];
+  text: string;
+  createdAt: number;
+}
+
+export interface SupplyConvoyVisual {
+  id: string;
+  fromCountryId: string;
+  toCountryId: string;
+  fromCentroid: [number, number];
+  toCentroid: [number, number];
+  label: string;
+  createdAt: number;
+}
+
+export interface OrbitalExplosionVisual {
+  id: string;
+  kind: 'meteor' | 'mega_bomb';
+  centroid: [number, number];
+  targetCountryId: string;
+  label: string;
+  createdAt: number;
+}
+
 export interface GameState {
   gameMode: GameMode;
   scenarioId: ScenarioId;
   difficulty: DifficultyId;
   aiAggressiveness: AiAggressiveness;
   uiMode: UiMode;
+  provinceScaleMode?: ProvinceScaleMode;
+  continentModelId?: ContinentModelId;
+  quietCornerAlerts?: boolean;
   peacefulStartEnabled: boolean;
+  natoArticle5Enabled?: boolean;
   eternalEmpireMode: boolean;
   autoPilotEnabled: boolean;
   autoPilotLastAirliftAt: number;
@@ -674,16 +826,24 @@ export interface GameState {
   blockadedStraits: Partial<Record<StraitBlockadeId, string>>;
   worldCouncil: WorldCouncilState;
   globalMarket: MarketState;
+  tradeLog?: TradeLogEntry[];
+  aiSpeechBubbles?: AiSpeechBubble[];
+  convoyVisuals?: SupplyConvoyVisual[];
+  orbitalExplosions?: OrbitalExplosionVisual[];
+  provinceBattleHeat?: Record<string, number>;
+  romaniaConvoyUsed?: boolean;
   timelapseSnapshots: TimelapseFrame[];
   chronicle: ChronicleEntry[];
   pendingEvent: PendingRandomEvent | null;
   pendingWarPrompt: PendingWarPrompt | null;
   notifications: GameNotification[];
+  breakingNews?: BreakingNewsItem[];
   outcome: 'ongoing' | 'victory' | 'defeat';
   peakAreaKm2: number;
   warsWon: number;
   battlesFought: number;
   customNation?: CustomNationConfig | null;
+  activeMods?: CommunityMod[];
 }
 
 export type AuthMethod = 'password' | 'pin';

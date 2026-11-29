@@ -1,14 +1,17 @@
+import { createUniqueId } from '../game/id';
 import type {
   CultureId,
   Language,
+  LocalizedText,
   MilitaryGeneral,
   ReligionId,
   ResourceKind,
+  ScenarioId,
 } from '../game/types';
 
 export interface LeaderProfile {
   fullName: string;
-  title: Record<Language, string>;
+  title: LocalizedText;
   wikiTitle: string; // Wikipedia REST summary title (e.g. "Donald_Tusk")
 }
 
@@ -179,9 +182,34 @@ export const COUNTRY_LEADERS: Record<string, LeaderProfile> = {
     wikiTitle: 'Dick_Schoof',
   },
   '304': {
-    fullName: 'Jens-Frederik Nielsen',
-    title: { en: 'Prime Minister of Greenland', pl: 'Premier Grenlandii', szl: 'Prymier Grynlandyje', csb: 'Premier Grenlandii' },
-    wikiTitle: 'Greenland',
+    fullName: 'Mette Frederiksen',
+    title: { en: 'Prime Minister (Greenland Realm)', pl: 'Premier Danii i Grenlandii', szl: 'Prymier Danije a Grynlandyje', csb: 'Premier Dëni i Grenlandii' },
+    wikiTitle: 'Mette_Frederiksen',
+  },
+  '234': {
+    fullName: 'Aksel V. Johannesen',
+    title: { en: 'Prime Minister of the Faroe Islands', pl: 'Premier Wysp Owczych', szl: 'Prymier Wysp Ôwczych', csb: 'Premier Òwczich Òstrowów' },
+    wikiTitle: 'Mette_Frederiksen',
+  },
+  '744': {
+    fullName: 'Jonas Gahr Støre',
+    title: { en: 'Arctic Governor (Svalbard)', pl: 'Gubernator Arktyczny (Svalbard)', szl: 'Gubernatōr Svalbardu', csb: 'Gùbernator Svalbardu' },
+    wikiTitle: 'Jonas_Gahr_St%C3%B8re',
+  },
+  '260': {
+    fullName: 'Emmanuel Macron',
+    title: { en: 'Overseas Directorate (TAAF)', pl: 'Prezydent Francji (Terytoria Południowe)', szl: 'Prezydynt Francyje (TAAF)', csb: 'Prezydent Francëji (TAAF)' },
+    wikiTitle: 'Emmanuel_Macron',
+  },
+  '492': {
+    fullName: 'Albert II, Prince of Monaco',
+    title: { en: 'Sovereign Prince of Monaco', pl: 'Książę Monako', szl: 'Ksiōnżę Mōnako', csb: 'Ksążã Mònakò' },
+    wikiTitle: 'Albert_II,_Prince_of_Monaco',
+  },
+  '336': {
+    fullName: 'Pope Leo XIV',
+    title: { en: 'Sovereign of Vatican City', pl: 'Zwierzchnik Państwa Watykańskiego', szl: 'Głowa Watykōnu', csb: 'Głowa Watykónu' },
+    wikiTitle: 'Pope_Francis',
   },
   '352': {
     fullName: 'Halla Tómasdóttir',
@@ -208,9 +236,192 @@ export const COUNTRY_LEADERS: Record<string, LeaderProfile> = {
     title: { en: 'Antarctic Polar Command', pl: 'Stacja Polarna PAN', szl: 'Polarno Stacyjo', csb: 'Pòlarnô Stacjô' },
     wikiTitle: 'Henryk_Arctowski_Polish_Antarctic_Station',
   },
+  '010_amundsen': {
+    fullName: 'Amundsen-Scott Polar Council',
+    title: { en: 'South Pole Observatory', pl: 'Obserwatorium Bieguna Południowego', szl: 'Biegun Połedniowy', csb: 'Pôłniowi Biegun' },
+    wikiTitle: 'Amundsen%E2%80%93Scott_South_Pole_Station',
+  },
+  '010_vostok': {
+    fullName: 'Vostok Subglacial Directorate',
+    title: { en: 'Vostok Ice Station', pl: 'Stacja Polarna Wostok', szl: 'Stacyjo Wostok', csb: 'Stacjô Wòstòk' },
+    wikiTitle: 'Vostok_Station',
+  },
+  '010_concordia': {
+    fullName: 'Concordia Dome Consortium',
+    title: { en: 'Franco-Italian Polar Base', pl: 'Stacja Polarna Concordia', szl: 'Stacyjo Concordia', csb: 'Stacjô Concordia' },
+    wikiTitle: 'Concordia_Station',
+  },
+  // VERSION 8.1 World Unions, Continents & Planetary Worlds Leaders (Zero Earth Politician Leaks!)
+  union_eu: {
+    fullName: 'European High Directorate',
+    title: { en: 'President of the European Union', pl: 'Przewodniczący Związku Europejskiego', szl: 'Głowa Zwiōnzku Ojropejskigo', csb: 'Przédnik Eùropejsczégò Związku' },
+    wikiTitle: '',
+  },
+  union_africa: {
+    fullName: 'African Continental Directorate',
+    title: { en: 'Chairperson of the African Union', pl: 'Przewodniczący Unii Afrykańskiej', szl: 'Głowa Unije Afrykańskij', csb: 'Przédnik Afrykańsczi Ùnii' },
+    wikiTitle: '',
+  },
+  union_asia: {
+    fullName: 'Asian Federal Directorate',
+    title: { en: 'Chancellor of the Asian Union', pl: 'Kanclerz Związku Azjatyckiego', szl: 'Kanclerz Zwiōnzku Azjatyckigo', csb: 'Kanclerz Azjacczégò Związku' },
+    wikiTitle: '',
+  },
+  union_americas: {
+    fullName: 'Pan-American High Council',
+    title: { en: 'President of the American Union', pl: 'Prezydent Związku Amerykańskiego', szl: 'Prezydynt Zwiōnzku Amerykańskigo', csb: 'Prezydent Americczégò Związku' },
+    wikiTitle: '',
+  },
+  union_antarctica: {
+    fullName: 'Arctowski Polar Consortium',
+    title: { en: 'Governor of the Antarctic Union', pl: 'Gubernator Związku Antarktydy', szl: 'Gubernatōr Antarktydy', csb: 'Gùbernator Antarktidë' },
+    wikiTitle: '',
+  },
+  cont_europe: {
+    fullName: 'European Continental Council',
+    title: { en: 'High Marshal of Europe', pl: 'Marszałek Kontynentu Europy', szl: 'Marszołek Ojropy', csb: 'Marszôłk Eùropë' },
+    wikiTitle: '',
+  },
+  cont_eurasia: {
+    fullName: 'Eurasian Super-Continent Directorate',
+    title: { en: 'Chancellor of Eurasia', pl: 'Kanclerz Eurazji', szl: 'Kanclerz Eurazyje', csb: 'Kanclerz Eùrazji' },
+    wikiTitle: '',
+  },
+  cont_north_america: {
+    fullName: 'North American Federation',
+    title: { en: 'President of North America', pl: 'Prezydent Ameryki Północnej', szl: 'Prezydynt Ameryki Pōłnocnyj', csb: 'Prezydent Nordowi Americzi' },
+    wikiTitle: '',
+  },
+  cont_south_america: {
+    fullName: 'Mercosur-Andean Directorate',
+    title: { en: 'President of South America', pl: 'Prezydent Ameryki Południowej', szl: 'Prezydynt Ameryki Połedniowyj', csb: 'Prezydent Pôłniowi Americzi' },
+    wikiTitle: '',
+  },
+  cont_africa: {
+    fullName: 'African Continental Republic',
+    title: { en: 'President of Africa', pl: 'Prezydent Afryki', szl: 'Prezydynt Afryki', csb: 'Prezydent Afryczi' },
+    wikiTitle: '',
+  },
+  cont_asia: {
+    fullName: 'Asian Mega-Federation',
+    title: { en: 'Premier of Asia', pl: 'Premier Azji', szl: 'Prymier Azyje', csb: 'Premier Azji' },
+    wikiTitle: '',
+  },
+  cont_oceania: {
+    fullName: 'Pacific & Australian Commonwealth',
+    title: { en: 'Prime Minister of Oceania', pl: 'Premier Australii i Oceanii', szl: 'Prymier Ôceanije', csb: 'Premier Òceanii' },
+    wikiTitle: '',
+  },
+  cont_pacific_isles: {
+    fullName: 'Polynesian Oceanic Council',
+    title: { en: 'High Navigator of Oceania Islands', pl: 'Wielki Nawigator Oceanii Pacyficznej', szl: 'Nawigatōr Ôceanije', csb: 'Nawigatôr Òceanii' },
+    wikiTitle: '',
+  },
+  cont_antarctica: {
+    fullName: 'Antarctic Polar Dominion',
+    title: { en: 'Commander of Antarctica', pl: 'Dowódca Antarktydy', szl: 'Dowōdca Antarktydy', csb: 'Dówódca Antarktidë' },
+    wikiTitle: '',
+  },
+  planet_earth: {
+    fullName: 'Chancellor Aria Solis',
+    title: { en: 'Chancellor of United Earth', pl: 'Kanclerz Zjednoczonej Ziemi', szl: 'Kanclerz Ziymie', csb: 'Kanclerz Zemi' },
+    wikiTitle: '',
+  },
+  planet_mars: {
+    fullName: 'Archon Kaelen Vex',
+    title: { en: 'Supreme Archon of Mars', pl: 'Najwyższy Archont Marsa', szl: 'Archōnt Marsa', csb: 'Archónt Marsa' },
+    wikiTitle: '',
+  },
+  planet_moon: {
+    fullName: 'Governor Selene Vance',
+    title: { en: 'Governor of Lunar Artemis', pl: 'Gubernator Republiki Księżyca', szl: 'Gubernatōr Miesiōnczka', csb: 'Gùbernator Miesądza' },
+    wikiTitle: '',
+  },
+  planet_titan: {
+    fullName: 'Admiral Cassian Kronos',
+    title: { en: 'High Admiral of Titan', pl: 'Admirał Ligi Tytana', szl: 'Admiroł Tytana', csb: 'Admirôł Tytana' },
+    wikiTitle: '',
+  },
+  planet_europa: {
+    fullName: 'Navigator Nerida Boreas',
+    title: { en: 'Overlord of Jovian Europa', pl: 'Władczyni Oceanów Europy', szl: 'Włodczyni Ojropy (Jowisz)', csb: 'Włodôrz Eùropë' },
+    wikiTitle: '',
+  },
+  planet_belt: {
+    fullName: 'Marshal Tycho Astra',
+    title: { en: 'Marshal of Ceres & the Belt', pl: 'Marszałek Pasa Planetoid', szl: 'Marszołek Planetoidōw', csb: 'Marszôłk Planetoidów' },
+    wikiTitle: '',
+  },
+  coup_regime: {
+    fullName: 'Provisional Revolutionary Directorate',
+    title: { en: 'Transitional Coalition Junta', pl: 'Rząd Tymczasowy po Przewrocie', szl: 'Rząd Przewrotu', csb: 'Rząd Przewrotù' },
+    wikiTitle: '',
+  },
 };
 
-export function getLeaderForCountry(countryId: string, countryName: string): LeaderProfile {
+const PLANET_COUNTRY_LEADER_MAP: Record<string, string> = {
+  '616': 'planet_earth',
+  '840': 'planet_moon',
+  '643': 'planet_mars',
+  '076': 'planet_titan',
+  '036': 'planet_europa',
+  '156': 'planet_belt',
+};
+
+export function getLeaderForCountry(
+  countryId: string,
+  countryName: string,
+  leaderId?: string,
+  scenarioId?: ScenarioId,
+): LeaderProfile {
+  if (leaderId && COUNTRY_LEADERS[leaderId]) {
+    return COUNTRY_LEADERS[leaderId];
+  }
+  if (scenarioId === 'planetary_worlds') {
+    const mappedPlanetLeaderId = PLANET_COUNTRY_LEADER_MAP[countryId];
+    if (mappedPlanetLeaderId && COUNTRY_LEADERS[mappedPlanetLeaderId]) {
+      return COUNTRY_LEADERS[mappedPlanetLeaderId];
+    }
+    return {
+      fullName: `Orbital Command of ${countryName}`,
+      title: {
+        en: `Planetary Governor · ${countryName}`,
+        pl: `Gubernator Planetarny · ${countryName}`,
+        szl: `Gubernatōr · ${countryName}`,
+        csb: `Gùbernator · ${countryName}`,
+      },
+      wikiTitle: '',
+    };
+  }
+  if (
+    scenarioId === 'world_unions' ||
+    scenarioId === 'battle_of_continents'
+  ) {
+    const fallbackBlocMap: Record<string, string> =
+      scenarioId === 'world_unions'
+        ? {
+            '616': 'union_eu',
+            '840': 'union_americas',
+            '710': 'union_africa',
+            '156': 'union_asia',
+            '036': 'cont_oceania',
+            '010_arctowski': 'union_antarctica',
+          }
+        : {
+            '616': 'cont_europe',
+            '840': 'cont_north_america',
+            '076': 'cont_south_america',
+            '710': 'cont_africa',
+            '156': 'cont_asia',
+            '036': 'cont_oceania',
+            '554': 'cont_pacific_isles',
+            '010_arctowski': 'cont_antarctica',
+          };
+    const blocLid = fallbackBlocMap[countryId];
+    if (blocLid && COUNTRY_LEADERS[blocLid]) {
+      return COUNTRY_LEADERS[blocLid];
+    }
+  }
   if (COUNTRY_LEADERS[countryId]) return COUNTRY_LEADERS[countryId];
   return {
     fullName: `State Council of ${countryName}`,
@@ -220,13 +431,13 @@ export function getLeaderForCountry(countryId: string, countryName: string): Lea
       szl: `Głowa Państwa · ${countryName}`,
       csb: `Przédnik Państwa · ${countryName}`,
     },
-    wikiTitle: countryName.replace(/\s+/g, '_'),
+    wikiTitle: '',
   };
 }
 
 export const RELIGION_LABELS: Record<
   ReligionId,
-  { name: Record<Language, string>; color: string; isAncient?: boolean }
+  { name: LocalizedText; color: string; isAncient?: boolean }
 > = {
   catholic: { name: { en: 'Roman Catholic', pl: 'Katolicyzm', szl: 'Katolicyzm', csb: 'Katolicëzm' }, color: '#F59E0B' },
   protestant: { name: { en: 'Protestant', pl: 'Protestantyzm', szl: 'Protestantyzm', csb: 'Pròtestantëzm' }, color: '#3B82F6' },
@@ -244,7 +455,7 @@ export const RELIGION_LABELS: Record<
   roman_pantheon: { name: { en: 'Roman Pantheon', pl: 'Panteon Rzymski', szl: 'Rzimski Panteōn', csb: 'Rzimsczi Panteón' }, color: '#B91C1C', isAncient: true },
 };
 
-export const CULTURE_LABELS: Record<CultureId, { name: Record<Language, string>; color: string }> = {
+export const CULTURE_LABELS: Record<CultureId, { name: LocalizedText; color: string }> = {
   west_slavic: { name: { en: 'West Slavic', pl: 'Zachodniosłowiańska', szl: 'Zachodniosłowiańsko', csb: 'Zôpadnosłowiańskô' }, color: '#EF4444' },
   east_slavic: { name: { en: 'East Slavic', pl: 'Wschodniosłowiańska', szl: 'Wschodniosłowiańsko', csb: 'Wschòdnosłowiańskô' }, color: '#8B5CF6' },
   south_slavic: { name: { en: 'South Slavic', pl: 'Południowosłowiańska', szl: 'Połedniowosłowiańsko', csb: 'Pôłniowosłowiańskô' }, color: '#6366F1' },
@@ -265,7 +476,7 @@ export const CULTURE_LABELS: Record<CultureId, { name: Record<Language, string>;
   arctic_research: { name: { en: 'Polar Expedition', pl: 'Polarna', szl: 'Polarno', csb: 'Pòlarnô' }, color: '#E2E8F0' },
 };
 
-export const RESOURCE_LABELS: Record<ResourceKind, { name: Record<Language, string>; color: string }> = {
+export const RESOURCE_LABELS: Record<ResourceKind, { name: LocalizedText; color: string }> = {
   oil_gas: { name: { en: 'Oil & Natural Gas', pl: 'Ropa i Gaz', szl: 'Ropa i Gaz', csb: 'Ròpa i Gaz' }, color: '#F59E0B' },
   coal_steel: { name: { en: 'Coal & Steel Ore', pl: 'Węgiel i Stal', szl: 'Wōngiel i Stal', csb: 'Wãdżel i Stal' }, color: '#94A3B8' },
   rare_earths: { name: { en: 'Rare Earth Metals', pl: 'Ziemie Rzadkie', szl: 'Zymie Rzadke', csb: 'Rzadczé Zemie' }, color: '#A855F7' },
@@ -305,6 +516,8 @@ export function getCountryDemographics(countryId: string): {
     '578': { religion: 'protestant', adherence: 72, culture: 'nordic', resource: 'oil_gas' },
     '246': { religion: 'protestant', adherence: 71, culture: 'nordic', resource: 'grain_timber' },
     '208': { religion: 'protestant', adherence: 75, culture: 'nordic', resource: 'hydro_tech' },
+    '234': { religion: 'protestant', adherence: 82, culture: 'nordic', resource: 'hydro_tech' },
+    '744': { religion: 'protestant', adherence: 75, culture: 'nordic', resource: 'oil_gas' },
     '352': { religion: 'protestant', adherence: 78, culture: 'nordic', resource: 'hydro_tech' },
     '304': { religion: 'protestant', adherence: 84, culture: 'nordic', resource: 'rare_earths' },
     '804': { religion: 'orthodox', adherence: 82, culture: 'east_slavic', resource: 'grain_timber' },
@@ -342,10 +555,10 @@ export function getCountryDemographics(countryId: string): {
 
 export interface AncientFaithDecision {
   religionId: ReligionId;
-  name: Record<Language, string>;
+  name: LocalizedText;
   costDp: number;
   costPln: number;
-  bonusText: Record<Language, string>;
+  bonusText: LocalizedText;
 }
 
 export const ANCIENT_FAITH_DECISIONS: AncientFaithDecision[] = [
@@ -381,13 +594,13 @@ export const ANCIENT_FAITH_DECISIONS: AncientFaithDecision[] = [
 
 export interface HistoricEmpireDecision {
   id: string;
-  name: Record<Language, string>;
+  name: LocalizedText;
   eligibleCountryIds: string[];
   requiredProvincesOwned: number;
   costPln: number;
   costDp: number;
   newColorHex: string;
-  bonusText: Record<Language, string>;
+  bonusText: LocalizedText;
 }
 
 export const REFORMABLE_EMPIRES: HistoricEmpireDecision[] = [
@@ -446,8 +659,8 @@ export const REFORMABLE_EMPIRES: HistoricEmpireDecision[] = [
 export interface LegacyPerkDef {
   id: string;
   costLegacy: number;
-  name: Record<Language, string>;
-  effect: Record<Language, string>;
+  name: LocalizedText;
+  effect: LocalizedText;
 }
 
 export const CIVILIZATION_LEGACY_PERKS: LegacyPerkDef[] = [
@@ -558,7 +771,7 @@ export function generateGeneralForCountry(
   const defenseBonus = specialty === 'artillery' || specialty === 'infantry' ? 0.1 : 0.06;
   const speedBonus = specialty === 'logistics' ? 0.2 : 0.05;
   return {
-    id: `gen_${countryId}_${Date.now()}_${seedIndex}`,
+    id: createUniqueId(`gen_${countryId}`),
     name: `${fn} ${ln}`,
     countryId,
     level: 1,

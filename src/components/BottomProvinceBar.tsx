@@ -11,6 +11,7 @@ import {
   Coins,
   Crown,
   Factory,
+  Flag,
   Flame,
   GraduationCap,
   Hammer,
@@ -37,7 +38,7 @@ import { SCENARIOS } from '../data/scenarios';
 import { calculateWinChance, getTotalUnits, splitUnitsByRatio } from '../game/combat';
 import { BUILDING_COSTS, getRecruitCost } from '../game/engine';
 import type { BuildingType, GameState, Language, UiMode, UnitType } from '../game/types';
-import { BUILDING_NAMES, UNIT_NAMES, WEATHER_NAMES, type Translations } from '../i18n/translations';
+import { BUILDING_NAMES, UNIT_NAMES, WEATHER_NAMES, loc, type Translations } from '../i18n/translations';
 import { FlagBadge } from './FlagBadge';
 
 const BUILDING_LIST: BuildingType[] = [
@@ -113,6 +114,8 @@ export function BottomProvinceBar({
   onDevelop,
   onPlunder,
   onSendMissionaries,
+  onMoveMainCapital,
+  onRallyArmies,
   onIssueOrder,
   onCancelOrder,
   t,
@@ -134,6 +137,8 @@ export function BottomProvinceBar({
   onDevelop?: (provId: string) => void;
   onPlunder?: (provId: string) => void;
   onSendMissionaries?: (provId: string) => void;
+  onMoveMainCapital?: (provId: string) => void;
+  onRallyArmies?: (provId: string) => void;
   onIssueOrder: (fromId: string, toId: string, ratio: number) => void;
   onCancelOrder: (orderId: string) => void;
   t: Translations;
@@ -233,7 +238,8 @@ export function BottomProvinceBar({
     (prov.buildings.includes('fort') ? 35 : 0) +
     (prov.buildings.includes('castle') ? 25 : 0) +
     (prov.buildings.includes('coastal_defense') ? 28 : 0);
-  const provinceCities = getCitiesForProvince(prov.id, prov.ownerId);
+  const provinceCities =
+    state.scenarioId === 'planetary_worlds' ? [] : getCitiesForProvince(prov.id, prov.ownerId);
 
   const relInfo = RELIGION_LABELS[prov.religion ?? player.religion];
   const culInfo = CULTURE_LABELS[prov.culture ?? player.culture];
@@ -402,9 +408,46 @@ export function BottomProvinceBar({
               <div className="flex flex-wrap items-center gap-1.5 text-xs sm:text-sm font-extrabold text-white">
                 <span className="truncate">{prov.name}</span>
                 {prov.isCapital && (
-                  <span className="text-[11px] font-bold text-amber-400 whitespace-nowrap">
-                    👑 {prov.capitalCity ?? t.capitalPrefix}
+                  <span
+                    data-testid="main-capital-badge"
+                    className="text-[11px] font-bold text-amber-400 whitespace-nowrap"
+                  >
+                    👑 {prov.capitalCity ?? t.mainCapitalBadge}
                   </span>
+                )}
+                {!prov.isCapital && prov.isRegionalCapital && (
+                  <span
+                    data-testid="regional-capital-badge"
+                    className="text-[11px] font-bold text-sky-300 whitespace-nowrap"
+                  >
+                    ★ {prov.capitalCity ?? t.regionalCapitalBadge}
+                  </span>
+                )}
+                {!prov.isCapital && onMoveMainCapital && (
+                  <button
+                    type="button"
+                    data-testid="move-main-capital-btn"
+                    disabled={player.treasury < 15}
+                    onClick={() => onMoveMainCapital(prov.id)}
+                    title={`${t.moveMainCapitalBtn} (15 PLN)`}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-400/20 border border-amber-400/50 hover:bg-amber-400/35 disabled:opacity-40 text-amber-200 text-[10px] font-bold cursor-pointer whitespace-nowrap"
+                  >
+                    <Crown size={10} />
+                    <span>{t.moveMainCapitalBtn} (15)</span>
+                  </button>
+                )}
+                {onRallyArmies && (
+                  <button
+                    type="button"
+                    data-testid="rally-all-armies-btn"
+                    disabled={player.movementPoints < 1}
+                    onClick={() => onRallyArmies(prov.id)}
+                    title={t.rallyAllArmiesBtn}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-cyan-500/20 border border-cyan-400/50 hover:bg-cyan-500/35 disabled:opacity-40 text-cyan-200 text-[10px] font-bold cursor-pointer whitespace-nowrap"
+                  >
+                    <Flag size={10} />
+                    <span>{t.rallyAllArmiesBtn}</span>
+                  </button>
                 )}
                 {prov.assimilated ? (
                   <span className="text-emerald-400 inline-flex items-center gap-0.5 text-[10px] font-semibold">
@@ -497,12 +540,12 @@ export function BottomProvinceBar({
                 </span>
                 <span className="text-slate-600">·</span>
                 <span className="text-amber-200">
-                  {relInfo.name[lang]} ({Math.round(prov.religionAdherence ?? 70)}%)
+                  {loc(relInfo.name, lang)} ({Math.round(prov.religionAdherence ?? 70)}%)
                 </span>
                 <span className="text-slate-600">·</span>
-                <span className="text-pink-200">{culInfo.name[lang]}</span>
+                <span className="text-pink-200">{loc(culInfo.name, lang)}</span>
                 <span className="text-slate-600">·</span>
-                <span className="text-lime-300">{resInfo.name[lang]}</span>
+                <span className="text-lime-300">{loc(resInfo.name, lang)}</span>
                 {hasExtremeClimateRisk && (
                   <span
                     data-testid="climate-attrition-warn"
@@ -525,7 +568,7 @@ export function BottomProvinceBar({
               >
                 <Satellite size={12} />
                 <span>
-                  {t.cityReconBtn}: {provinceCities[0].name}
+                  {t.cityReconBtn}: {provinceCities[0].city}
                 </span>
               </button>
             )}

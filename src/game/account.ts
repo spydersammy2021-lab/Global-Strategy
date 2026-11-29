@@ -1,19 +1,27 @@
+import { createUniqueId } from './id';
 import type {
-  ApexPremiumState,
+  AccountStats,
+  AuthMethod,
   BlocksAccount,
   HallOfFameEntry,
-  MapVisualTheme,
-  SavedCampaignSlot,
+  RankId,
+  SaveSlot,
 } from './types';
 
-const STORAGE_ACCOUNT_KEY = 'blocks_gs_v45_account';
-const STORAGE_SAVES_KEY = 'blocks_gs_v45_saves';
-const STORAGE_HOF_KEY = 'blocks_gs_v45_hof';
-const STORAGE_PREMIUM_KEY = 'blocks_gs_v45_premium';
+const ACCOUNTS_KEY = 'blocks_gs_v6_accounts';
+const ACTIVE_ACCOUNT_KEY = 'blocks_gs_v6_active_account';
+const SAVES_KEY = 'blocks_gs_v6_saves';
+const HOF_KEY = 'blocks_gs_v6_hof';
 
-export const FREE_APEX_CODES = ['BLOCKS2026', 'APEXFREE', 'ROYAL45'];
-export const APEX_PRESTIGE_COST = 80;
-export const APEX_VIRTUAL_PLN_COST = 150;
+function getStorage(): Storage | null {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) return window.localStorage;
+    if (typeof localStorage !== 'undefined') return localStorage;
+  } catch {
+    return null;
+  }
+  return null;
+}
 
 export function hashSecret(raw: string): string {
   let h = 2166136261;
@@ -25,111 +33,222 @@ export function hashSecret(raw: string): string {
   return `blk_${(h >>> 0).toString(16)}`;
 }
 
-export function getBlocksRank(account: BlocksAccount | null): string {
-  if (!account) return 'Guest Commander';
-  const score = account.turnsPlayed + account.warsWon * 15 + account.largestTerritory * 4;
-  if (score >= 450) return 'Marszałek Blocks';
-  if (score >= 220) return 'Supreme Admiral';
-  if (score >= 90) return 'Grand General';
-  if (score >= 30) return 'Field Officer';
-  return 'Rekrut Blocks';
+export function verifyAccountSecret(account: BlocksAccount, secret: string): boolean {
+  return hashSecret(secret) === account.secretHash;
 }
 
-export function loadStoredAccount(): BlocksAccount | null {
-  if (typeof localStorage === 'undefined') return null;
-  try {
-    const raw = localStorage.getItem(STORAGE_ACCOUNT_KEY);
-    return raw ? (JSON.parse(raw) as BlocksAccount) : null;
-  } catch {
-    return null;
+export function getRankForStats(stats: AccountStats): RankId {
+  if (stats.campaignsCompleted >= 2 || stats.warsWon >= 6 || stats.turnsPlayed >= 60 || stats.largestAreaKm2 >= 3_000_000) {
+    return 'marszalek';
   }
-}
-
-export function saveStoredAccount(acc: BlocksAccount | null): void {
-  if (typeof localStorage === 'undefined') return;
-  if (!acc) localStorage.removeItem(STORAGE_ACCOUNT_KEY);
-  else localStorage.setItem(STORAGE_ACCOUNT_KEY, JSON.stringify(acc));
-}
-
-export function loadApexPremiumState(): ApexPremiumState {
-  if (typeof localStorage === 'undefined') {
-    return { unlocked: false, unlockedBy: null, redeemedCode: null, activeTheme: 'royal_obsidian' };
+  if (stats.campaignsCompleted >= 1 || stats.warsWon >= 3 || stats.turnsPlayed >= 25 || stats.largestAreaKm2 >= 1_000_000) {
+    return 'general';
   }
-  try {
-    const raw = localStorage.getItem(STORAGE_PREMIUM_KEY);
-    if (!raw) return { unlocked: false, unlockedBy: null, redeemedCode: null, activeTheme: 'royal_obsidian' };
-    return JSON.parse(raw) as ApexPremiumState;
-  } catch {
-    return { unlocked: false, unlockedBy: null, redeemedCode: null, activeTheme: 'royal_obsidian' };
+  if (stats.warsWon >= 1 || stats.turnsPlayed >= 10 || stats.largestAreaKm2 >= 400_000) {
+    return 'kapitan';
   }
+  return 'rekrut';
 }
 
-export function saveApexPremiumState(p: ApexPremiumState): void {
-  if (typeof localStorage === 'undefined') return;
-  localStorage.setItem(STORAGE_PREMIUM_KEY, JSON.stringify(p));
+export function createGuestAccount(): BlocksAccount {
+  return {
+    id: 'BLK-GUEST',
+    nickname: 'Guest Commander',
+    avatarId: 'shield',
+    authMethod: 'pin',
+    secretHash: hashSecret('0000'),
+    createdAt: Date.now(),
+    isGuest: true,
+    stats: {
+      turnsPlayed: 0,
+      warsWon: 0,
+      largestAreaKm2: 0,
+      campaignsCompleted: 0,
+    },
+  };
 }
 
-export function isValidFreeGiftCode(code: string): boolean {
-  return FREE_APEX_CODES.includes(code.trim().toUpperCase());
-}
-
-export function setApexTheme(current: ApexPremiumState, theme: MapVisualTheme): ApexPremiumState {
-  const next: ApexPremiumState = { ...current, activeTheme: theme };
-  saveApexPremiumState(next);
-  return next;
-}
-
-export function loadSavedCampaigns(): SavedCampaignSlot[] {
-  if (typeof localStorage === 'undefined') return [];
+export function loadStoredAccounts(): BlocksAccount[] {
+  const st = getStorage();
+  if (!st) return [];
   try {
-    const raw = localStorage.getItem(STORAGE_SAVES_KEY);
-    return raw ? (JSON.parse(raw) as SavedCampaignSlot[]) : [];
+    const raw = st.getItem(ACCOUNTS_KEY);
+    return raw ? (JSON.parse(raw) as BlocksAccount[]) : [];
   } catch {
     return [];
   }
 }
 
-export function persistSavedCampaigns(slots: SavedCampaignSlot[]): void {
-  if (typeof localStorage === 'undefined') return;
-  localStorage.setItem(STORAGE_SAVES_KEY, JSON.stringify(slots));
+export function saveStoredAccount(acc: BlocksAccount): void {
+  const st = getStorage();
+  if (!st || acc.isGuest) return;
+  const list = loadStoredAccounts().filter((a) => a.id !== acc.id);
+  list.unshift(acc);
+  st.setItem(ACCOUNTS_KEY, JSON.stringify(list.slice(0, 20)));
+  st.setItem(ACTIVE_ACCOUNT_KEY, acc.id);
+}
+
+export function setActiveAccountId(id: string | null): void {
+  const st = getStorage();
+  if (!st) return;
+  if (!id) st.removeItem(ACTIVE_ACCOUNT_KEY);
+  else st.setItem(ACTIVE_ACCOUNT_KEY, id);
+}
+
+export function loadActiveAccount(): BlocksAccount | null {
+  const st = getStorage();
+  if (!st) return null;
+  try {
+    const activeId = st.getItem(ACTIVE_ACCOUNT_KEY);
+    if (!activeId) return null;
+    return loadStoredAccounts().find((a) => a.id === activeId) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export function registerBlocksAccount(params: {
+  nickname: string;
+  email?: string;
+  avatarId: string;
+  authMethod: AuthMethod;
+  secret: string;
+}): { ok: true; account: BlocksAccount } | { ok: false; error: string } {
+  const nick = params.nickname.trim();
+  const secret = params.secret.trim();
+  if (nick.length < 2) {
+    return { ok: false, error: 'Nickname must be at least 2 characters.' };
+  }
+  if (params.authMethod === 'pin' && !/^\d{4}$|^\d{6}$/.test(secret)) {
+    return { ok: false, error: 'PIN must be exactly 4 or 6 digits.' };
+  }
+  if (params.authMethod === 'password' && secret.length < 4) {
+    return { ok: false, error: 'Password must be at least 4 characters.' };
+  }
+
+  const code = Math.floor(1000 + Math.random() * 9000);
+  const account: BlocksAccount = {
+    id: `BLK-${code}-GS`,
+    nickname: nick,
+    email: params.email?.trim() || undefined,
+    avatarId: params.avatarId || 'shield',
+    authMethod: params.authMethod,
+    secretHash: hashSecret(secret),
+    createdAt: Date.now(),
+    isGuest: false,
+    stats: {
+      turnsPlayed: 0,
+      warsWon: 0,
+      largestAreaKm2: 0,
+      campaignsCompleted: 0,
+    },
+  };
+  saveStoredAccount(account);
+  return { ok: true, account };
+}
+
+export function loadAllSaves(): SaveSlot[] {
+  const st = getStorage();
+  if (!st) return [];
+  try {
+    const raw = st.getItem(SAVES_KEY);
+    return raw ? (JSON.parse(raw) as SaveSlot[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function loadSavesForAccount(accountId: string): SaveSlot[] {
+  return loadAllSaves()
+    .filter((s) => s.accountId === accountId)
+    .sort((a, b) => b.savedAt - a.savedAt);
+}
+
+export function saveGameSlot(slot: SaveSlot): void {
+  const st = getStorage();
+  if (!st) return;
+  const existing = loadAllSaves().filter((s) => s.id !== slot.id);
+  existing.unshift(slot);
+  st.setItem(SAVES_KEY, JSON.stringify(existing.slice(0, 24)));
+}
+
+export function deleteGameSlot(slotId: string): void {
+  const st = getStorage();
+  if (!st) return;
+  const next = loadAllSaves().filter((s) => s.id !== slotId);
+  st.setItem(SAVES_KEY, JSON.stringify(next));
 }
 
 export function loadHallOfFame(): HallOfFameEntry[] {
-  if (typeof localStorage === 'undefined') return [];
+  const st = getStorage();
+  if (!st) return [];
   try {
-    const raw = localStorage.getItem(STORAGE_HOF_KEY);
+    const raw = st.getItem(HOF_KEY);
     return raw ? (JSON.parse(raw) as HallOfFameEntry[]) : [];
   } catch {
     return [];
   }
 }
 
-export function recordHallOfFame(entry: HallOfFameEntry): HallOfFameEntry[] {
+export function recordHallOfFameEntry(
+  partial: Omit<HallOfFameEntry, 'id' | 'recordedAt'>,
+): HallOfFameEntry[] {
+  const entry: HallOfFameEntry = {
+    ...partial,
+    id: createUniqueId('hof'),
+    recordedAt: Date.now(),
+  };
   const existing = loadHallOfFame();
   const next = [entry, ...existing]
-    .sort((a, b) => b.provincesControlled - a.provincesControlled || b.prestige - a.prestige)
-    .slice(0, 20);
-  if (typeof localStorage !== 'undefined') {
-    localStorage.setItem(STORAGE_HOF_KEY, JSON.stringify(next));
+    .sort((a, b) => b.powerScore - a.powerScore || b.areaKm2 - a.areaKm2)
+    .slice(0, 30);
+  const st = getStorage();
+  if (st) {
+    st.setItem(HOF_KEY, JSON.stringify(next));
   }
   return next;
 }
 
-export function exportBlocksBundle(account: BlocksAccount, secret: string, saves: SavedCampaignSlot[]): string | null {
-  if (hashSecret(secret) !== account.secretHash) return null;
-  return JSON.stringify({ version: '4.5', account, saves });
+export function exportAccountBundle(
+  account: BlocksAccount,
+  saves: SaveSlot[],
+  secret: string,
+): { ok: true; payload: string } | { ok: false; error: string } {
+  if (!verifyAccountSecret(account, secret)) {
+    return { ok: false, error: 'Invalid Password or PIN.' };
+  }
+  const payload = JSON.stringify({
+    version: '6.0',
+    exportedAt: Date.now(),
+    account,
+    saves,
+  });
+  return { ok: true, payload };
 }
 
-export function importBlocksBundle(
-  bundleJson: string,
+export function importAccountBundle(
+  payload: string,
   secret: string,
-): { account: BlocksAccount; saves: SavedCampaignSlot[] } | null {
+): { ok: true; account: BlocksAccount; saves: SaveSlot[] } | { ok: false; error: string } {
   try {
-    const parsed = JSON.parse(bundleJson) as { account?: BlocksAccount; saves?: SavedCampaignSlot[] };
-    if (!parsed.account) return null;
-    if (hashSecret(secret) !== parsed.account.secretHash) return null;
-    return { account: parsed.account, saves: parsed.saves ?? [] };
+    const parsed = JSON.parse(payload) as {
+      account?: BlocksAccount;
+      saves?: SaveSlot[];
+    };
+    if (!parsed.account) {
+      return { ok: false, error: 'Malformed Blocks bundle.' };
+    }
+    if (!verifyAccountSecret(parsed.account, secret)) {
+      return { ok: false, error: 'Incorrect Password or PIN for bundle.' };
+    }
+    const account: BlocksAccount = { ...parsed.account, isGuest: false };
+    saveStoredAccount(account);
+    const saves = Array.isArray(parsed.saves) ? parsed.saves : [];
+    for (const s of saves) {
+      saveGameSlot({ ...s, accountId: account.id });
+    }
+    return { ok: true, account, saves };
   } catch {
-    return null;
+    return { ok: false, error: 'Invalid JSON bundle format.' };
   }
 }

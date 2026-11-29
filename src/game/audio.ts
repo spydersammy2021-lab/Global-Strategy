@@ -3,6 +3,7 @@
 class RoyalAudioEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
+  private compressorOut: DynamicsCompressorNode | null = null;
   private muted = false;
 
   public isMuted(): boolean {
@@ -18,7 +19,9 @@ class RoyalAudioEngine {
 
   private ensureContext(): { ctx: AudioContext; out: AudioNode } | null {
     if (this.muted || typeof window === 'undefined') return null;
-    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
     if (!AudioCtx) return null;
     if (!this.ctx) {
       this.ctx = new AudioCtx();
@@ -33,8 +36,6 @@ class RoyalAudioEngine {
       gain.gain.setValueAtTime(this.muted ? 0 : 0.45, this.ctx.currentTime); // Hard 45% limiter
       compressor.connect(gain);
       gain.connect(this.ctx.destination);
-      this.masterGain = compressor as unknown as GainNode;
-      // keep reference to actual gain for mute toggling
       this.masterGain = gain;
       this.compressorOut = compressor;
     }
@@ -43,8 +44,6 @@ class RoyalAudioEngine {
     }
     return this.compressorOut ? { ctx: this.ctx, out: this.compressorOut } : null;
   }
-
-  private compressorOut: DynamicsCompressorNode | null = null;
 
   public playClick(): void {
     const audio = this.ensureContext();
@@ -63,7 +62,78 @@ class RoyalAudioEngine {
     osc.stop(now + 0.065);
   }
 
-  /** Metallic triple sword clash ("clang-clang-clang") with sparkling overtones */
+  public playTurnAdvance(): void {
+    const audio = this.ensureContext();
+    if (!audio) return;
+    const { ctx, out } = audio;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(440, now);
+    osc.frequency.exponentialRampToValueAtTime(528, now + 0.08);
+    g.gain.setValueAtTime(0.08, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.1);
+    osc.connect(g).connect(out);
+    osc.start(now);
+    osc.stop(now + 0.11);
+  }
+
+  public playBuildOrRecruit(): void {
+    const audio = this.ensureContext();
+    if (!audio) return;
+    const { ctx, out } = audio;
+    const now = ctx.currentTime;
+    [520, 740].forEach((freq, idx) => {
+      const t = now + idx * 0.06;
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, t);
+      g.gain.setValueAtTime(0.14, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.12);
+      osc.connect(g).connect(out);
+      osc.start(t);
+      osc.stop(t + 0.13);
+    });
+  }
+
+  public playCannonSalvo(): void {
+    const audio = this.ensureContext();
+    if (!audio) return;
+    const { ctx, out } = audio;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(160, now);
+    osc.frequency.exponentialRampToValueAtTime(42, now + 0.25);
+    g.gain.setValueAtTime(0.22, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.28);
+    osc.connect(g).connect(out);
+    osc.start(now);
+    osc.stop(now + 0.3);
+  }
+
+  public playWarDeclaration(): void {
+    const audio = this.ensureContext();
+    if (!audio) return;
+    const { ctx, out } = audio;
+    const notes = [220, 261.63, 196];
+    notes.forEach((freq, idx) => {
+      const t = ctx.currentTime + idx * 0.12;
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(freq, t);
+      g.gain.setValueAtTime(0.18, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.22);
+      osc.connect(g).connect(out);
+      osc.start(t);
+      osc.stop(t + 0.24);
+    });
+  }
+
   public playSwordClash(): void {
     const audio = this.ensureContext();
     if (!audio) return;
@@ -105,6 +175,10 @@ class RoyalAudioEngine {
     osc.stop(now + 0.36);
   }
 
+  public playAirliftJet(): void {
+    this.playAirlift();
+  }
+
   public playVictory(): void {
     const audio = this.ensureContext();
     if (!audio) return;
@@ -126,3 +200,4 @@ class RoyalAudioEngine {
 }
 
 export const royalAudio = new RoyalAudioEngine();
+export const soundEngine = royalAudio;

@@ -228,7 +228,7 @@ export function MobileCommandHud({
           <button
             type="button"
             onClick={() => {
-              const speeds: SimSpeed[] = [1, 2, 3, 5];
+              const speeds: SimSpeed[] = [1, 2, 3, 5, 10];
               const idx = speeds.indexOf(gameState.simSpeed);
               onSetSimSpeed(speeds[(idx + 1) % speeds.length]);
             }}

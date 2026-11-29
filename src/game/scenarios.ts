@@ -1,10 +1,10 @@
-import type { DifficultyId, Language, ScenarioId } from './types';
+import type { DifficultyId, LocalizedText, ScenarioId } from './types';
 
 export interface ScenarioMeta {
   id: ScenarioId;
   year: number;
-  title: Record<Language, string>;
-  subtitle: Record<Language, string>;
+  title: LocalizedText;
+  subtitle: LocalizedText;
   badge: string;
 }
 
@@ -122,8 +122,8 @@ export interface DifficultyConfig {
   aiDefenseMult: number;
   aiAggression: number;
   climateImmunity: boolean;
-  label: Record<Language, string>;
-  desc: Record<Language, string>;
+  label: LocalizedText;
+  desc: LocalizedText;
 }
 
 export const DIFFICULTIES: DifficultyConfig[] = [
@@ -329,14 +329,14 @@ export const DIFFICULTIES: DifficultyConfig[] = [
 
 export interface SpaceDestination {
   id: string;
-  name: Record<Language, string>;
+  name: LocalizedText;
   domain: 'orbit' | 'moon' | 'mars' | 'asteroid' | 'jupiter' | 'ocean';
   costPln: number;
   requiredLogLevel: number;
   incomeBonusPln: number;
   prestigeReward: number;
   isPremiumExclusive?: boolean;
-  summary: Record<Language, string>;
+  summary: LocalizedText;
 }
 
 export const SPACE_DESTINATIONS: SpaceDestination[] = [

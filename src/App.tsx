@@ -10,6 +10,7 @@ import { LeftSlideDrawer } from './components/LeftSlideDrawer';
 import { type LeftDrawerId, LeftToolbar } from './components/LeftToolbar';
 import { MainMenu } from './components/MainMenu';
 import { MobileCommandHud } from './components/MobileCommandHud';
+import { ModsWorkshopModal } from './components/ModsWorkshopModal';
 import { NotificationStack } from './components/NotificationStack';
 import { PeaceConferenceModal } from './components/PeaceConferenceModal';
 import { RandomEventModal } from './components/RandomEventModal';
@@ -36,12 +37,13 @@ import {
 } from './game/account';
 import { speakAdvisorLine } from './game/advisor';
 import { soundEngine } from './game/audio';
-import { computeCountrySummaries, splitUnitsByRatio } from './game/combat';
+import { computeCountrySummaries, getTotalUnits, splitUnitsByRatio } from './game/combat';
 import {
   type BlackOpType,
   type DiplomacyAction,
   adjustRelations,
   advanceDay,
+  advanceDays,
   appointMinister,
   assimilateProvince,
   buildMegaproject,
@@ -52,41 +54,59 @@ import {
   constructBuilding,
   continueEternalEmpire,
   createNewGame,
+  customizePlayerNationLive,
+  declareWarOnAll,
   deploySpy,
   designCustomUnit,
   developProvince,
   executeBlackOp,
   fundSpaceOceanColony,
+  holdMilitaryParade,
+  inviteToUnion,
   issueArmyOrder,
+  launchCosmicMegaBomb,
+  launchOrbitalMeteorStrike,
   launchSpySatellite,
   launchStrategicStrike,
+  massBuildCountry,
+  moveMainCapital,
   planTechTreePath,
   plunderProvince,
   proposeDiplomacy,
   proposeExtendedDiplomacy,
+  rallyAllArmiesToProvince,
   reconstructProvinceCity,
   recruitGeneral,
   recruitUnits,
   reformHistoricEmpire,
   repayLoan,
+  requestRomanianConvoy,
   researchTechNode,
   resolvePeaceConference,
   resolveRandomEvent,
   resolveWarPrompt,
   resurrectAncientFaith,
+  secedeFromUnion,
   sendMissionaries,
+  setNationalLaw,
   setTaxRate,
   setVassalTribute,
+  syncActiveMods,
   takeBankLoan,
   toggleAutoPilot,
+  toggleNatoArticle5,
   togglePeacefulStart,
   toggleStraitBlockade,
   tradeMarketResource,
   triggerAutoPilotAirliftNow,
   unlockLegacyPerk,
   updateBudgetSliders,
+  upgradeEverythingCountry,
   voteWorldCouncil,
+  withdrawFromNpt,
 } from './game/engine';
+import { createUniqueId } from './game/id';
+import { loadWorkshopMods, moderateCommunityMod, toggleApprovedMod } from './game/mods';
 import { type FpsCap, detectHardwareProfile, resolveEffectiveTier } from './game/performance';
 import type {
   AiAggressiveness,
@@ -95,6 +115,8 @@ import type {
   BudgetSliders,
   BuildingType,
   CommodityId,
+  CommunityMod,
+  ContinentModelId,
   CustomNationConfig,
   CustomScenarioConfig,
   CustomUnitCategory,
@@ -107,8 +129,10 @@ import type {
   MegaprojectId,
   MilitaryGeneral,
   MinisterRole,
+  NationalLaws,
   PeaceTreatyDraft,
   PerformanceMode,
+  ProvinceScaleMode,
   ReligionId,
   ScenarioId,
   SimSpeed,
@@ -127,12 +151,23 @@ const ADVISOR_KEY = 'blocks_gs_advisor_enabled_v1';
 const VOICE_KEY = 'gs_apex_voice_enabled';
 const FPS_CAP_KEY = 'gs_apex_fps_cap';
 const UI_MODE_KEY = 'gs_ui_mode_v1';
+const UI_ZOOM_KEY = 'gs_ui_zoom_v1';
+const SAVED_CUSTOM_SCENARIOS_KEY = 'gs_saved_custom_scenarios_v1';
 
 const SIM_DELAY_MS: Record<SimSpeed, number> = {
   1: 650,
   2: 320,
   3: 190,
-  5: 95,
+  5: 105,
+  10: 90,
+};
+
+const SIM_STEP_DAYS: Record<SimSpeed, number> = {
+  1: 1,
+  2: 1,
+  3: 1,
+  5: 1,
+  10: 2,
 };
 
 export default function App() {
@@ -144,9 +179,9 @@ export default function App() {
   const [lang, setLang] = useState<Language>(() => {
     try {
       const saved = localStorage.getItem(LANG_KEY) as Language | null;
-      return saved && TRANSLATIONS[saved] ? saved : 'en';
+      return saved && TRANSLATIONS[saved] ? saved : 'pl';
     } catch {
-      return 'en';
+      return 'pl';
     }
   });
   const t = TRANSLATIONS[lang];
@@ -196,6 +231,14 @@ export default function App() {
       return 'unlimited';
     }
   });
+  const [uiZoom, setUiZoom] = useState<number>(() => {
+    try {
+      const saved = Number(localStorage.getItem(UI_ZOOM_KEY));
+      return Number.isFinite(saved) && saved >= 85 && saved <= 150 ? saved : 100;
+    } catch {
+      return 100;
+    }
+  });
   const [account, setAccount] = useState<BlocksAccount>(
     () => loadActiveAccount() ?? createGuestAccount(),
   );
@@ -214,11 +257,27 @@ export default function App() {
   const [selectedDifficulty, setSelectedDifficulty] = useState<DifficultyId>('normal');
   const [aiAggressiveness, setAiAggressiveness] = useState<AiAggressiveness>('normal');
   const [peacefulStartEnabled, setPeacefulStartEnabled] = useState<boolean>(true);
+  const [natoArticle5Enabled, setNatoArticle5Enabled] = useState<boolean>(true);
+  const [quietCornerAlerts, setQuietCornerAlerts] = useState<boolean>(true);
+  const [provinceScaleMode, setProvinceScaleMode] = useState<ProvinceScaleMode>('standard');
+  const [continentModelId, setContinentModelId] = useState<ContinentModelId>('7_continents');
+  const [openingWarTargetId, setOpeningWarTargetId] = useState<string | null>(null);
+  const [mods, setMods] = useState<CommunityMod[]>(() => loadWorkshopMods());
+  const [savedCustomScenarios, setSavedCustomScenarios] = useState<CustomScenarioConfig[]>(() => {
+    try {
+      const raw = localStorage.getItem(SAVED_CUSTOM_SCENARIOS_KEY);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw) as CustomScenarioConfig[];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  });
   const [customNation, setCustomNation] = useState<CustomNationConfig | null>(null);
   const [selectedCountryId, setSelectedCountryId] = useState<string>('616');
 
   const [gameState, setGameState] = useState<GameState | null>(() =>
-    isAutostart ? createNewGame('2026', '616', 'normal', 'en', 'player') : null,
+    isAutostart ? createNewGame('2026', '616', 'normal', lang, 'player') : null,
   );
   const [selectedProvinceId, setSelectedProvinceId] = useState<string | null>(() =>
     isAutostart ? '616_p0' : null,
@@ -226,6 +285,7 @@ export default function App() {
   const [inspectedCountryId, setInspectedCountryId] = useState<string | null>('276');
   const [activeDrawer, setActiveDrawer] = useState<LeftDrawerId>(null);
   const [marchMode, setMarchMode] = useState(false);
+  const [brushSelectMode, setBrushSelectMode] = useState(false);
   const [marchTargetId, setMarchTargetId] = useState<string | null>(null);
   const [activeBattles, setActiveBattles] = useState<BattleEvent[]>([]);
   const [focusTarget, setFocusTarget] = useState<[number, number] | null>(null);
@@ -246,6 +306,7 @@ export default function App() {
   const [councilOpen, setCouncilOpen] = useState(false);
   const [scenarioEditorOpen, setScenarioEditorOpen] = useState(false);
   const [customNationOpen, setCustomNationOpen] = useState(false);
+  const [modsOpen, setModsOpen] = useState(false);
   const [peaceEnemyId, setPeaceEnemyId] = useState<string | null>(null);
 
   const anyBlockingModalOpen =
@@ -260,10 +321,28 @@ export default function App() {
     councilOpen ||
     scenarioEditorOpen ||
     customNationOpen ||
+    modsOpen ||
     Boolean(peaceEnemyId) ||
     selectedCityId !== null ||
     Boolean(gameState?.pendingEvent) ||
     Boolean(gameState?.pendingWarPrompt);
+
+  useEffect(() => {
+    const syncViewportAfterFullscreenOrResize = () => {
+      // Clear any residual horizontal scroll offset left by F11 fullscreen transitions so Home/Settings stay visible
+      if (typeof window !== 'undefined') {
+        window.scrollTo(0, 0);
+        document.documentElement.scrollLeft = 0;
+        document.body.scrollLeft = 0;
+      }
+    };
+    window.addEventListener('resize', syncViewportAfterFullscreenOrResize);
+    document.addEventListener('fullscreenchange', syncViewportAfterFullscreenOrResize);
+    return () => {
+      window.removeEventListener('resize', syncViewportAfterFullscreenOrResize);
+      document.removeEventListener('fullscreenchange', syncViewportAfterFullscreenOrResize);
+    };
+  }, []);
 
   useEffect(() => {
     if (screen === 'playing' && gameState) {
@@ -354,9 +433,64 @@ export default function App() {
     });
   };
 
+  const handleToggleNatoArticle5 = () => {
+    setNatoArticle5Enabled((prev) => {
+      const next = !prev;
+      setGameState((gs) => (gs ? toggleNatoArticle5(gs, next) : gs));
+      return next;
+    });
+  };
+
+  const handleChangeUiZoom = (nextZoom: number) => {
+    const clamped = Math.max(85, Math.min(150, Math.round(nextZoom)));
+    setUiZoom(clamped);
+    try {
+      localStorage.setItem(UI_ZOOM_KEY, String(clamped));
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleChangeMods = (nextMods: CommunityMod[]) => {
+    setMods(nextMods);
+    setGameState((gs) => (gs ? syncActiveMods(gs, nextMods) : gs));
+  };
+
+  const handleSaveCustomScenario = (cfg: CustomScenarioConfig) => {
+    setSavedCustomScenarios((prev) => {
+      const next = [cfg, ...prev.filter((item) => item.id !== cfg.id)].slice(0, 12);
+      try {
+        localStorage.setItem(SAVED_CUSTOM_SCENARIOS_KEY, JSON.stringify(next));
+      } catch {
+        // ignore storage quota
+      }
+      return next;
+    });
+  };
+
+  const handleDeleteSavedCustomScenario = (id: string) => {
+    setSavedCustomScenarios((prev) => {
+      const next = prev.filter((item) => item.id !== id);
+      try {
+        localStorage.setItem(SAVED_CUSTOM_SCENARIOS_KEY, JSON.stringify(next));
+      } catch {
+        // ignore storage quota
+      }
+      return next;
+    });
+  };
+
   const handleChangeAiAggressiveness = (next: AiAggressiveness) => {
     setAiAggressiveness(next);
     setGameState((prev) => (prev ? { ...prev, aiAggressiveness: next } : prev));
+  };
+
+  const handleToggleQuietCornerAlerts = () => {
+    setQuietCornerAlerts((prev) => {
+      const next = !prev;
+      setGameState((gs) => (gs ? { ...gs, quietCornerAlerts: next } : gs));
+      return next;
+    });
   };
 
   const startCampaign = useCallback(
@@ -372,10 +506,16 @@ export default function App() {
         aiAggressiveness,
         uiMode,
         peacefulStartEnabled,
+        natoArticle5Enabled,
+        quietCornerAlerts,
+        provinceScaleMode,
+        continentModelId,
+        openingWarTargetId: openingWarTargetId ?? undefined,
         customNation,
+        activeMods: mods,
       });
       const isSpectator = mode === 'bot_spectator';
-      const effectiveId = !isSpectator && customNation ? customNation.id : countryId;
+      const effectiveId = fresh.playerCountryId;
       const cap = isSpectator
         ? null
         : Object.values(fresh.provinces).find((p) => p.ownerId === effectiveId && p.isCapital) ??
@@ -386,10 +526,12 @@ export default function App() {
       setInspectedCountryId(isSpectator ? '616' : effectiveId === '616' ? '276' : '616');
       setActiveDrawer(null);
       setMarchMode(false);
+      setBrushSelectMode(false);
       setMarchTargetId(null);
       setActiveBattles([]);
       setScenarioEditorOpen(false);
       setCustomNationOpen(false);
+      setModsOpen(false);
       setPeaceEnemyId(null);
       setScreen('playing');
 
@@ -412,7 +554,13 @@ export default function App() {
       aiAggressiveness,
       uiMode,
       peacefulStartEnabled,
+      natoArticle5Enabled,
+      quietCornerAlerts,
+      provinceScaleMode,
+      continentModelId,
+      openingWarTargetId,
       customNation,
+      mods,
     ],
   );
 
@@ -426,7 +574,8 @@ export default function App() {
       tutorialOpen ||
       leaderboardOpen ||
       scenarioEditorOpen ||
-      customNationOpen
+      customNationOpen ||
+      modsOpen
     ) {
       return;
     }
@@ -447,6 +596,7 @@ export default function App() {
     leaderboardOpen,
     scenarioEditorOpen,
     customNationOpen,
+    modsOpen,
     startCampaign,
   ]);
 
@@ -457,6 +607,10 @@ export default function App() {
       if (e.key === 'Escape' && !e.repeat) {
         if (peaceEnemyId) {
           setPeaceEnemyId(null);
+          return;
+        }
+        if (modsOpen) {
+          setModsOpen(false);
           return;
         }
         if (customNationOpen) {
@@ -503,6 +657,10 @@ export default function App() {
           setTutorialOpen(false);
           return;
         }
+        if (brushSelectMode) {
+          setBrushSelectMode(false);
+          return;
+        }
         if (marchMode) {
           setMarchMode(false);
           return;
@@ -530,6 +688,7 @@ export default function App() {
     gameState,
     anyBlockingModalOpen,
     peaceEnemyId,
+    modsOpen,
     customNationOpen,
     selectedCityId,
     techTreeOpen,
@@ -541,6 +700,7 @@ export default function App() {
     settingsOpen,
     accountOpen,
     tutorialOpen,
+    brushSelectMode,
     marchMode,
     activeDrawer,
   ]);
@@ -559,11 +719,12 @@ export default function App() {
     }
 
     const delayMs = SIM_DELAY_MS[gameState.simSpeed] ?? 650;
+    const stepDays = SIM_STEP_DAYS[gameState.simSpeed] ?? 1;
     const timer = window.setInterval(() => {
       setGameState((prev) => {
         if (!prev || prev.outcome !== 'ongoing' || prev.simPaused) return prev;
         prevStateRef.current = prev;
-        return advanceDay(prev, lang);
+        return stepDays > 1 ? advanceDays(prev, stepDays, lang) : advanceDay(prev, lang);
       });
     }, delayMs);
 
@@ -728,7 +889,7 @@ export default function App() {
         ...prev,
         notifications: [
           {
-            id: `err_${Date.now()}`,
+            id: createUniqueId('err'),
             type: 'info' as const,
             title: lang === 'en' ? 'High Command' : 'Dowództwo',
             message: msg,
@@ -871,6 +1032,21 @@ export default function App() {
     if (!gameState) return;
     setGameState(cancelOrder(gameState, orderId));
   };
+
+  const handleBrushQueueMove = useCallback(
+    (fromId: string, toId: string) => {
+      setGameState((prev) => {
+        if (!prev || prev.gameMode !== 'player') return prev;
+        const src = prev.provinces[fromId];
+        if (!src || src.ownerId !== prev.playerCountryId) return prev;
+        if (getTotalUnits(src.units) < 200) return prev;
+        const units = splitUnitsByRatio(src.units, 0.5);
+        const res = issueArmyOrder(prev, fromId, toId, units);
+        return res.error ? prev : res.state;
+      });
+    },
+    [],
+  );
 
   const handleResearchTechNode = (nodeId: TechNodeId) => {
     if (!gameState) return;
@@ -1070,9 +1246,10 @@ export default function App() {
     setGameState(setTaxRate(gameState, rate));
   };
 
-  const handleTakeLoan = (amount: 60 | 150) => {
+  const handleTakeLoan = (amount: number) => {
     if (!gameState) return;
-    const res = takeBankLoan(gameState, amount);
+    const validAmt: 60 | 150 = amount >= 120 ? 150 : 60;
+    const res = takeBankLoan(gameState, validAmt);
     if (res.error) {
       pushToastError(res.error);
       return;
@@ -1246,6 +1423,150 @@ export default function App() {
     setGameState(res.state);
   };
 
+  const handleSetNationalLaw = (lawKey: keyof NationalLaws, value: string) => {
+    if (!gameState) return;
+    const res = setNationalLaw(gameState, lawKey, value as NationalLaws[typeof lawKey], lang);
+    if (res.error) {
+      pushToastError(res.error);
+      return;
+    }
+    soundEngine.playBuildOrRecruit();
+    setGameState(res.state);
+  };
+
+  const handleHoldMilitaryParade = () => {
+    if (!gameState) return;
+    const res = holdMilitaryParade(gameState, lang);
+    if (res.error) {
+      pushToastError(res.error);
+      return;
+    }
+    soundEngine.playBuildOrRecruit();
+    setGameState(res.state);
+  };
+
+  const handleDeclareWarOnAll = () => {
+    if (!gameState) return;
+    const res = declareWarOnAll(gameState, lang);
+    if (res.error) {
+      pushToastError(res.error);
+      return;
+    }
+    soundEngine.playWarDeclaration();
+    setGameState(res.state);
+  };
+
+  // V7 & V8 Action Handlers
+  const handleMoveMainCapital = (provId: string) => {
+    if (!gameState) return;
+    const res = moveMainCapital(gameState, provId, lang);
+    if (res.error) {
+      pushToastError(res.error);
+      return;
+    }
+    soundEngine.playBuildOrRecruit();
+    setGameState(res.state);
+  };
+
+  const handleRallyArmies = (provId: string) => {
+    if (!gameState) return;
+    const res = rallyAllArmiesToProvince(gameState, provId, lang);
+    if (res.error) {
+      pushToastError(res.error);
+      return;
+    }
+    soundEngine.playAirliftJet();
+    setGameState(res.state);
+  };
+
+  const handleMassBuild = (buildingType: BuildingType) => {
+    if (!gameState) return;
+    const res = massBuildCountry(gameState, buildingType, lang);
+    if (res.error) {
+      pushToastError(res.error);
+      return;
+    }
+    soundEngine.playBuildOrRecruit();
+    setGameState(res.state);
+  };
+
+  const handleUpgradeEverything = () => {
+    if (!gameState) return;
+    const res = upgradeEverythingCountry(gameState, lang);
+    if (res.error) {
+      pushToastError(res.error);
+      return;
+    }
+    soundEngine.playBuildOrRecruit();
+    setGameState(res.state);
+  };
+
+  const handleWithdrawNpt = () => {
+    if (!gameState) return;
+    const res = withdrawFromNpt(gameState, lang);
+    if (res.error) {
+      pushToastError(res.error);
+      return;
+    }
+    soundEngine.playWarDeclaration();
+    setGameState(res.state);
+  };
+
+  const handleRequestRomanianConvoy = () => {
+    if (!gameState) return;
+    const res = requestRomanianConvoy(gameState, lang);
+    if (res.error) {
+      pushToastError(res.error);
+      return;
+    }
+    soundEngine.playBuildOrRecruit();
+    setGameState(res.state);
+  };
+
+  const handleSecedeFromUnion = () => {
+    if (!gameState) return;
+    const res = secedeFromUnion(gameState, lang);
+    if (res.error) {
+      pushToastError(res.error);
+      return;
+    }
+    soundEngine.playClick();
+    setGameState(res.state);
+  };
+
+  const handleInviteToUnion = (targetId: string) => {
+    if (!gameState) return;
+    const res = inviteToUnion(gameState, targetId, lang);
+    setGameState(res.state);
+    if (res.error) {
+      pushToastError(res.error);
+      return;
+    }
+    soundEngine.playBuildOrRecruit();
+  };
+
+  const handleLaunchMeteorStrike = (targetId: string) => {
+    if (!gameState) return;
+    const res = launchOrbitalMeteorStrike(gameState, targetId, lang);
+    if (res.error) {
+      pushToastError(res.error);
+      return;
+    }
+    soundEngine.playCannonSalvo();
+    setGameState(res.state);
+  };
+
+  const handleLaunchCosmicMegaBomb = (targetId: string) => {
+    if (!gameState) return;
+    const res = launchCosmicMegaBomb(gameState, targetId, lang);
+    if (res.error) {
+      pushToastError(res.error);
+      return;
+    }
+    soundEngine.playCannonSalvo();
+    setGameState(res.state);
+  };
+
   const handleDismissNotification = useCallback((id: string) => {
     setGameState((prev) =>
       prev ? { ...prev, notifications: prev.notifications.filter((n) => n.id !== id) } : prev,
@@ -1281,8 +1602,20 @@ export default function App() {
     return cap?.weather ?? 'sunny';
   }, [gameState]);
 
+  const pendingModsCount = useMemo(
+    () => mods.filter((m) => m.status === 'pending_approval').length,
+    [mods],
+  );
+  const activeModsCount = useMemo(
+    () => mods.filter((m) => m.status === 'approved' && m.enabled).length,
+    [mods],
+  );
+
   return (
-    <div className="relative w-full h-full overflow-hidden bg-[#050914]">
+    <div
+      className="relative w-full h-full overflow-hidden bg-[#050914]"
+      style={uiZoom !== 100 ? { zoom: uiZoom / 100 } : undefined}
+    >
       {screen === 'splash' && (
         <SplashScreen t={t} onContinue={() => transitionScreen('menu')} />
       )}
@@ -1304,11 +1637,35 @@ export default function App() {
           onSelectUiMode={handleChangeUiMode}
           peacefulStartEnabled={peacefulStartEnabled}
           onTogglePeacefulStart={handleTogglePeacefulStart}
+          natoArticle5Enabled={natoArticle5Enabled}
+          onToggleNatoArticle5={handleToggleNatoArticle5}
+          provinceScaleMode={provinceScaleMode}
+          onSelectProvinceScaleMode={setProvinceScaleMode}
+          continentModelId={continentModelId}
+          onSelectContinentModelId={setContinentModelId}
+          openingWarTargetId={openingWarTargetId}
+          onSelectOpeningWarTargetId={setOpeningWarTargetId}
           customNation={customNation}
           onOpenCustomNation={() => setCustomNationOpen(true)}
           onStartCampaign={() => startCampaign()}
           onOpenAccount={() => setAccountOpen(true)}
           onOpenLoad={() => setSaveLoadOpen(true)}
+          onOpenModsWorkshop={() => setModsOpen(true)}
+          pendingModsCount={pendingModsCount}
+          workshopMods={mods}
+          onToggleWorkshopMod={(modId) => handleChangeMods(toggleApprovedMod(mods, modId))}
+          onModerateWorkshopMod={(modId, action) =>
+            handleChangeMods(moderateCommunityMod(mods, modId, action))
+          }
+          savedCustomScenarios={savedCustomScenarios}
+          onLaunchSavedCustomScenario={(cfg) =>
+            startCampaign(cfg.baseScenarioId, selectedCountryId, selectedDifficulty, gameMode, cfg)
+          }
+          onDeleteSavedCustomScenario={handleDeleteSavedCustomScenario}
+          onStartWorldConquest={() => {
+            setSelectedDifficulty('world_conquest');
+            startCampaign(selectedScenario, selectedCountryId, 'world_conquest', 'player');
+          }}
           onOpenScenarioEditor={() => setScenarioEditorOpen(true)}
           onOpenLeaderboard={() => {
             setLeaderboardInitialTab('hall_of_fame');
@@ -1316,6 +1673,7 @@ export default function App() {
           }}
           onOpenSettings={() => setSettingsOpen(true)}
           onOpenTutorial={() => setTutorialOpen(true)}
+          onChangeLang={handleChangeLang}
           t={t}
           lang={lang}
           effectiveTier={effectiveTier}
@@ -1338,6 +1696,10 @@ export default function App() {
             fpsCap={fpsCap}
             uiMode={uiMode}
             mapOverlayMode={mapOverlayMode}
+            brushSelectMode={brushSelectMode}
+            onToggleBrushSelect={() => setBrushSelectMode((v) => !v)}
+            activeModsCount={activeModsCount}
+            onOpenModsWorkshop={() => setModsOpen(true)}
             autoPilotCountdownSec={autoPilotCountdownSec}
             onChangeMapOverlay={setMapOverlayMode}
             onChangeUiMode={handleChangeUiMode}
@@ -1406,6 +1768,9 @@ export default function App() {
               selectedProvinceId={selectedProvinceId}
               marchSourceProvinceId={marchMode ? selectedProvinceId : null}
               mapOverlayMode={mapOverlayMode}
+              brushSelectMode={brushSelectMode}
+              onToggleBrushSelect={() => setBrushSelectMode((v) => !v)}
+              onBrushQueueMove={handleBrushQueueMove}
               onSelectProvince={handleSelectProvince}
               onSelectCity={(cityId) => setSelectedCityId(cityId)}
               onToggleStraitBlockade={handleToggleStraitBlockade}
@@ -1477,6 +1842,17 @@ export default function App() {
               onResurrectFaith={handleResurrectFaith}
               onReformEmpire={handleReformEmpire}
               onUnlockLegacyPerk={handleUnlockLegacyPerk}
+              onSetNationalLaw={handleSetNationalLaw}
+              onHoldMilitaryParade={handleHoldMilitaryParade}
+              onDeclareWarOnAll={handleDeclareWarOnAll}
+              onUpgradeEverything={handleUpgradeEverything}
+              onMassBuild={handleMassBuild}
+              onWithdrawNpt={handleWithdrawNpt}
+              onRequestRomanianConvoy={handleRequestRomanianConvoy}
+              onSecedeFromUnion={handleSecedeFromUnion}
+              onInviteToUnion={handleInviteToUnion}
+              onOpenCustomizeLive={() => setCustomNationOpen(true)}
+              onOpenTreasuryModal={() => setTreasuryOpen(true)}
               t={t}
               lang={lang}
             />
@@ -1500,6 +1876,8 @@ export default function App() {
                 onDevelop={handleDevelopProvince}
                 onPlunder={handlePlunderProvince}
                 onSendMissionaries={handleSendMissionaries}
+                onMoveMainCapital={handleMoveMainCapital}
+                onRallyArmies={handleRallyArmies}
                 onIssueOrder={handleIssueOrder}
                 onCancelOrder={handleCancelOrder}
                 t={t}
@@ -1556,6 +1934,8 @@ export default function App() {
             onClose={() => setSpaceOceanOpen(false)}
             state={gameState}
             onFundColony={handleFundColony}
+            onLaunchMeteorStrike={handleLaunchMeteorStrike}
+            onLaunchCosmicMegaBomb={handleLaunchCosmicMegaBomb}
             t={t}
             lang={lang}
             effectiveTier={effectiveTier}
@@ -1632,6 +2012,16 @@ export default function App() {
         initialValue={customNation}
         onSaveNation={(cfg) => {
           setCustomNation(cfg);
+          if (screen === 'playing' && gameState && cfg) {
+            const liveRes = customizePlayerNationLive(
+              gameState,
+              { displayName: cfg.name, color: cfg.colorHex, flag: cfg.flag },
+              lang,
+            );
+            if (!liveRes.error) {
+              setGameState(liveRes.state);
+            }
+          }
           setCustomNationOpen(false);
         }}
         t={t}
@@ -1643,9 +2033,10 @@ export default function App() {
         isOpen={scenarioEditorOpen}
         onClose={() => setScenarioEditorOpen(false)}
         baseScenarioId={selectedScenario}
-        onLaunchCustom={(cfg) =>
-          startCampaign(cfg.baseScenarioId, selectedCountryId, selectedDifficulty, gameMode, cfg)
-        }
+        onLaunchCustom={(cfg) => {
+          handleSaveCustomScenario(cfg);
+          startCampaign(cfg.baseScenarioId, selectedCountryId, selectedDifficulty, gameMode, cfg);
+        }}
         t={t}
         lang={lang}
         effectiveTier={effectiveTier}
@@ -1689,11 +2080,29 @@ export default function App() {
         onToggleVoice={handleToggleVoice}
         uiMode={uiMode}
         onChangeUiMode={handleChangeUiMode}
+        uiZoom={uiZoom}
+        onChangeUiZoom={handleChangeUiZoom}
         peacefulStartEnabled={gameState ? gameState.peacefulStartEnabled : peacefulStartEnabled}
         onTogglePeacefulStart={handleTogglePeacefulStart}
+        natoArticle5Enabled={
+          gameState ? gameState.natoArticle5Enabled !== false : natoArticle5Enabled
+        }
+        onToggleNatoArticle5={handleToggleNatoArticle5}
         aiAggressiveness={gameState ? gameState.aiAggressiveness : aiAggressiveness}
         onChangeAiAggressiveness={handleChangeAiAggressiveness}
+        quietCornerAlerts={gameState ? gameState.quietCornerAlerts !== false : quietCornerAlerts}
+        onToggleQuietCornerAlerts={handleToggleQuietCornerAlerts}
         t={t}
+      />
+
+      <ModsWorkshopModal
+        isOpen={modsOpen}
+        onClose={() => setModsOpen(false)}
+        mods={mods}
+        onChangeMods={handleChangeMods}
+        lang={lang}
+        t={t}
+        effectiveTier={effectiveTier}
       />
 
       <SaveLoadModal

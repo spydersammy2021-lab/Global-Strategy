@@ -1,15 +1,15 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Award, Crown, Film, Globe2, Pause, Play, ScrollText, Swords, Trophy, X } from 'lucide-react';
+import { Award, Crown, Film, GitCompare, Globe2, Pause, Play, ScrollText, Swords, Trophy, X } from 'lucide-react';
 import { loadHallOfFame } from '../game/account';
 import { computeCountrySummaries } from '../game/combat';
 import { WORLD_HEIGHT, WORLD_WIDTH, buildWorldMapData } from '../game/mapGen';
 import { glassClass } from '../game/performance';
 import type { EffectiveTier, GameState, Language } from '../game/types';
-import { MONTHS, type Translations } from '../i18n/translations';
+import { MONTHS, loc, type Translations } from '../i18n/translations';
 import { FlagBadge } from './FlagBadge';
 
 type SortKey = 'power' | 'area' | 'army' | 'treasury';
-export type ModalTab = 'powers' | 'chronicle' | 'timelapse' | 'hall_of_fame';
+export type ModalTab = 'powers' | 'chronicle' | 'timelapse' | 'hall_of_fame' | 'historical_compare';
 
 export function LeaderboardChronicleModal({
   isOpen,
@@ -147,7 +147,7 @@ export function LeaderboardChronicleModal({
         {/* Tabs */}
         <div
           className={`grid ${
-            state ? 'grid-cols-4' : 'grid-cols-1'
+            state ? 'grid-cols-5' : 'grid-cols-1'
           } border-b border-slate-800/80 bg-slate-950/40 text-xs font-bold`}
         >
           {state && (
@@ -190,6 +190,21 @@ export function LeaderboardChronicleModal({
             >
               <Film size={14} />
               {t.timelapseTab} ({snapshots.length})
+            </button>
+          )}
+          {state && (
+            <button
+              type="button"
+              data-testid="leaderboard-tab-compare"
+              onClick={() => setTab('historical_compare')}
+              className={`flex items-center justify-center gap-1.5 py-2.5 border-b-2 cursor-pointer ${
+                activeTab === 'historical_compare'
+                  ? 'border-cyan-400 text-cyan-300 bg-cyan-500/10'
+                  : 'border-transparent text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <GitCompare size={14} />
+              {t.historicalCompareTab}
             </button>
           )}
           <button
@@ -254,12 +269,12 @@ export function LeaderboardChronicleModal({
                       <div className="col-span-4 flex items-center gap-2 min-w-0">
                         <FlagBadge
                           flag={country.flag}
-                          label={country.displayName || country.name[lang]}
+                          label={country.displayName || loc(country.name, lang)}
                           width={22}
                           height={14}
                         />
                         <span className="font-semibold text-white truncate">
-                          {country.displayName || country.name[lang]}
+                          {country.displayName || loc(country.name, lang)}
                         </span>
                       </div>
                       <div className="col-span-2 text-right font-mono-num text-slate-300">
@@ -371,6 +386,77 @@ export function LeaderboardChronicleModal({
               </div>
             </div>
           )}
+
+          {activeTab === 'historical_compare' && state && (() => {
+            const playerSummary = rankedCountries.find((r) => r.countryId === state.playerCountryId);
+            const playerRank = rankedCountries.findIndex((r) => r.countryId === state.playerCountryId) + 1;
+            const matchingRuns = hallOfFame.filter((e) => e.scenarioId === state.scenarioId);
+            const benchmarkRuns = matchingRuns.length > 0 ? matchingRuns : hallOfFame;
+            const totalProvs = Object.keys(state.provinces).length;
+            const conquestPct = totalProvs > 0 && playerSummary ? ((playerSummary.provinceCount / totalProvs) * 100).toFixed(1) : '0.0';
+            return (
+              <div data-testid="historical-compare-panel" className="space-y-3 text-xs">
+                <div className="rounded-xl border border-cyan-500/40 bg-cyan-950/20 p-4 flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <div className="text-[10px] uppercase tracking-wider text-cyan-300 font-bold">
+                      Active Campaign ({state.scenarioId}) · {MONTHS[lang][state.monthIndex]?.slice(0, 3)} {state.year}
+                    </div>
+                    <div className="text-sm font-extrabold text-white mt-0.5">
+                      {playerSummary ? state.countries[playerSummary.countryId]?.displayName ?? playerSummary.countryId : t.botModeLabel}
+                    </div>
+                  </div>
+                  {playerSummary && (
+                    <div className="flex flex-wrap gap-3 font-mono-num">
+                      <span className="px-2.5 py-1 rounded bg-slate-900 text-amber-300 font-bold">Rank #{playerRank}</span>
+                      <span className="px-2.5 py-1 rounded bg-slate-900 text-cyan-300 font-bold">{conquestPct}% World</span>
+                      <span className="px-2.5 py-1 rounded bg-slate-900 text-emerald-300 font-bold">{playerSummary.areaKm2.toLocaleString(lang === 'en' ? 'en-US' : 'pl-PL')} km²</span>
+                      <span className="px-2.5 py-1 rounded bg-slate-900 text-sky-300 font-bold">{Math.round(playerSummary.powerScore / 1000)}k pts</span>
+                    </div>
+                  )}
+                </div>
+
+                <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                  {matchingRuns.length > 0 ? `Scenario Benchmarks (${state.scenarioId})` : 'Global Hall of Fame Benchmarks'}
+                </div>
+
+                {benchmarkRuns.length === 0 ? (
+                  <div className="rounded-xl border border-slate-800 bg-slate-950/50 p-6 text-center text-slate-400">
+                    {t.noHallOfFame}
+                  </div>
+                ) : (
+                  benchmarkRuns.slice(0, 12).map((entry, idx) => {
+                    const areaDelta = playerSummary ? playerSummary.areaKm2 - entry.areaKm2 : 0;
+                    const scoreDelta = playerSummary ? playerSummary.powerScore - entry.powerScore : 0;
+                    return (
+                      <div
+                        key={entry.id}
+                        className="rounded-xl border border-slate-800 bg-slate-950/60 px-4 py-3 flex items-center justify-between gap-3"
+                      >
+                        <div className="min-w-0">
+                          <div className="font-bold text-white truncate">
+                            #{idx + 1} {entry.nickname} · <span className="text-amber-300">{entry.countryName}</span>
+                          </div>
+                          <div className="text-[11px] text-slate-400 font-mono-num">
+                            {entry.scenarioId} · {t.turn} {entry.turns} · {entry.areaKm2.toLocaleString(lang === 'en' ? 'en-US' : 'pl-PL')} km²
+                          </div>
+                        </div>
+                        {playerSummary && (
+                          <div className="text-right font-mono-num shrink-0">
+                            <div className={areaDelta >= 0 ? 'font-bold text-emerald-300' : 'font-bold text-rose-300'}>
+                              {areaDelta >= 0 ? '+' : ''}{areaDelta.toLocaleString(lang === 'en' ? 'en-US' : 'pl-PL')} km²
+                            </div>
+                            <div className={scoreDelta >= 0 ? 'text-[11px] text-cyan-300' : 'text-[11px] text-slate-400'}>
+                              {scoreDelta >= 0 ? '+' : ''}{Math.round(scoreDelta / 1000)}k pts
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            );
+          })()}
 
           {activeTab === 'hall_of_fame' && (
             <div className="space-y-2">

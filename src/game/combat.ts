@@ -1,11 +1,14 @@
 import { CABINET_MINISTERS, SPACE_OCEAN_NODES } from '../data/spaceSectors';
 import { getDifficultyConfig, getUnitSpec } from '../data/scenarios';
+import { getActiveModBonuses } from './mods';
 import type {
   BattleEvent,
   BudgetBreakdown,
+  CommunityMod,
   CustomUnitBlueprint,
   DifficultyId,
   GameState,
+  NationalLaws,
   ProvinceState,
   ScenarioId,
   UnitBreakdown,
@@ -13,6 +16,140 @@ import type {
   WeatherKind,
 } from './types';
 import { getExtremeClimateAttrition, WEATHER_EFFECTS } from './weather';
+
+export interface LawBonuses {
+  attackBonus: number;
+  defenseBonus: number;
+  incomeMult: number;
+  tradeMult: number;
+  spaceMult: number;
+  upkeepMult: number;
+  manpowerMult: number;
+  researchMult: number;
+  stabilityMonthlyDelta: number;
+  warExhaustionMonthlyDelta: number;
+}
+
+export function getNationalLawBonuses(laws?: NationalLaws): LawBonuses {
+  const c = laws?.conscription ?? 'volunteer';
+  const e = laws?.economy ?? 'mixed';
+  const t = laws?.trade ?? 'mercantile';
+  const p = laws?.press ?? 'free_press';
+  const s = laws?.spaceFunding ?? 'standard';
+
+  let attackBonus = 0;
+  let defenseBonus = 0;
+  let incomeMult = 1.0;
+  let tradeMult = 1.0;
+  let spaceMult = 1.0;
+  let upkeepMult = 1.0;
+  let manpowerMult = 1.0;
+  let researchMult = 1.0;
+  let stabilityMonthlyDelta = 0;
+  let warExhaustionMonthlyDelta = 0;
+
+  if (c === 'limited') {
+    manpowerMult *= 1.25;
+  } else if (c === 'total_mobilization') {
+    manpowerMult *= 1.65;
+    incomeMult *= 0.92;
+    attackBonus += 0.08;
+    warExhaustionMonthlyDelta += 0.5;
+  }
+
+  if (e === 'free_market') {
+    incomeMult *= 1.12;
+  } else if (e === 'war_economy') {
+    upkeepMult *= 0.84;
+    attackBonus += 0.08;
+    incomeMult *= 0.96;
+  }
+
+  if (t === 'open_borders') {
+    tradeMult *= 1.22;
+    researchMult *= 1.06;
+  } else if (t === 'embargo') {
+    tradeMult *= 0.72;
+    defenseBonus += 0.08;
+  }
+
+  if (p === 'patriotic') {
+    attackBonus += 0.05;
+    warExhaustionMonthlyDelta -= 0.4;
+  } else if (p === 'state_controlled') {
+    stabilityMonthlyDelta += 1.2;
+    warExhaustionMonthlyDelta -= 0.9;
+    researchMult *= 0.94;
+  }
+
+  if (s === 'minimal') {
+    spaceMult *= 0.7;
+    incomeMult *= 1.03;
+  } else if (s === 'hyper_apollo') {
+    spaceMult *= 1.45;
+    researchMult *= 1.18;
+    upkeepMult *= 1.05;
+  }
+
+  return {
+    attackBonus,
+    defenseBonus,
+    incomeMult,
+    tradeMult,
+    spaceMult,
+    upkeepMult,
+    manpowerMult,
+    researchMult,
+    stabilityMonthlyDelta,
+    warExhaustionMonthlyDelta,
+  };
+}
+
+const FIRST_LINE_UNIT_TYPES: Set<UnitType> = new Set([
+  'infantry',
+  'tanks',
+  'heavy_tanks',
+  'cavalry',
+  'armored_train',
+  'orbital_mech',
+]);
+
+export function computeMultiLineBreakdown(
+  units: UnitBreakdown,
+  scenarioId: ScenarioId,
+): {
+  firstLineUnits: number;
+  secondLineUnits: number;
+  firstLinePower: number;
+  secondLineSupportPower: number;
+} {
+  let firstLineUnits = 0;
+  let secondLineUnits = 0;
+  let firstLinePower = 0;
+  let secondLineSupportPower = 0;
+
+  for (const [k, raw] of Object.entries(units)) {
+    const count = raw ?? 0;
+    if (count <= 0) continue;
+    const uType = k as UnitType;
+    const spec = getUnitSpec(scenarioId, uType);
+    const avgPwr = count * ((spec.attack + spec.defense) * 0.5);
+    if (FIRST_LINE_UNIT_TYPES.has(uType)) {
+      firstLineUnits += count;
+      firstLinePower += avgPwr;
+    } else {
+      secondLineUnits += count;
+      secondLineSupportPower += avgPwr;
+    }
+  }
+
+  return {
+    firstLineUnits: Math.round(firstLineUnits),
+    secondLineUnits: Math.round(secondLineUnits),
+    firstLinePower: Math.round(firstLinePower),
+    secondLineSupportPower: Math.round(secondLineSupportPower),
+  };
+}
 
 export function getTotalUnits(units: UnitBreakdown): number {
   let sum = 0;
@@ -85,18 +222,33 @@ export function scaleUnits(units: UnitBreakdown, survivalRatio: number): UnitBre
 
 const HEAVY_WEATHER_UNITS: Set<UnitType> = new Set([
   'tanks',
+  'heavy_tanks',
   'rocket_artillery',
+  'explosive_artillery',
+  'thermobaric_artillery',
+  'mlrs_launchers',
   'artillery',
   'aviation',
+  'stealth_fighters',
 ]);
+
+export function getExplosiveFortBreakMult(units: UnitBreakdown): number {
+  const siegeUnits =
+    (units.explosive_artillery ?? 0) +
+    (units.thermobaric_artillery ?? 0) +
+    (units.railgun ?? 0);
+  return siegeUnits >= 500 ? 0.4 : 1.0;
+}
 
 export interface ArmyPowerOptions {
   hasFort?: boolean;
+  attackerFortBreakMult?: number;
   hasCoastalDefense?: boolean;
   isNavalAssault?: boolean;
   hasWaterStorm?: boolean;
   weather?: WeatherKind;
   assimilated?: boolean;
+  supplied?: boolean;
   difficulty?: DifficultyId;
   isPlayerSide?: boolean;
   isSpectator?: boolean;
@@ -105,6 +257,10 @@ export interface ArmyPowerOptions {
   customBlueprints?: CustomUnitBlueprint[];
   temperatureC?: number;
   logisticsTechLevel?: number;
+  laws?: NationalLaws;
+  warExhaustion?: number;
+  activeMods?: CommunityMod[];
+  hasHyperMechs?: boolean;
 }
 
 export function computeArmyPower(
@@ -144,21 +300,35 @@ export function computeArmyPower(
     power += v * base * weatherUnitMult * navalBonus * blueprintBonus;
   }
 
-  const techBonus = 1 + militaryTechLevel * 0.08 + (opts.ministerAttackBonus ?? 0);
-  const fortBonus = side === 'defense' && opts.hasFort ? 1.35 : 1.0;
+  const lawBonuses = getNationalLawBonuses(opts.laws);
+  const modBonuses = opts.isPlayerSide && opts.activeMods ? getActiveModBonuses(opts.activeMods) : null;
+  const modAtkMult = side === 'attack' && modBonuses ? modBonuses.attackMult : 1.0;
+  const hyperMechMult = side === 'attack' && opts.hasHyperMechs ? 1.35 : 1.0;
+  const warExMult = Math.max(0.75, 1 - ((opts.warExhaustion ?? 0) * 0.002));
+  const techBonus =
+    1 +
+    militaryTechLevel * 0.08 +
+    (opts.ministerAttackBonus ?? 0) +
+    (side === 'attack' ? lawBonuses.attackBonus : lawBonuses.defenseBonus);
+  const fortBonus =
+    side === 'defense' && opts.hasFort
+      ? 1 + 0.35 * (opts.attackerFortBreakMult ?? 1.0)
+      : 1.0;
   const coastalBonus =
     side === 'defense' && opts.hasCoastalDefense && opts.isNavalAssault ? 1.28 : 1.0;
   const stormPenalty = side === 'attack' && opts.isNavalAssault && opts.hasWaterStorm ? 0.78 : 1.0;
   const weatherDefBonus = side === 'defense' ? weatherSpec.defenseMult : 1.0;
   const assimFactor =
     side === 'defense' && opts.assimilated === false ? 0.75 : 1.0;
+  const supplyFactor =
+    side === 'defense' && opts.supplied === false ? 0.75 : 1.0;
 
   let climateCombatMult = 1.0;
   if (side === 'attack' && typeof opts.temperatureC === 'number') {
     const attr = getExtremeClimateAttrition(
       opts.temperatureC,
       opts.logisticsTechLevel ?? 0,
-      opts.difficulty === 'world_conquest' && Boolean(opts.isPlayerSide),
+      (opts.difficulty === 'world_conquest' || opts.difficulty === 'very_easy_plus') && Boolean(opts.isPlayerSide),
     );
     climateCombatMult = attr.combatMult;
   }
@@ -172,7 +342,7 @@ export function computeArmyPower(
     }
   }
 
-  return power * techBonus * fortBonus * coastalBonus * stormPenalty * weatherDefBonus * assimFactor * climateCombatMult * diffMult;
+  return power * techBonus * fortBonus * coastalBonus * stormPenalty * weatherDefBonus * assimFactor * supplyFactor * climateCombatMult * diffMult * modAtkMult * hyperMechMult * warExMult;
 }
 
 function getDefenseMinisterBonus(state: GameState, countryId: string): number {
@@ -231,25 +401,44 @@ export function calculateWinChance(params: {
       customBlueprints: state.customBlueprints,
       temperatureC: defenderProvince.temperatureC,
       logisticsTechLevel: attackerCountry?.tech.logistics ?? 0,
+      laws: attackerCountry?.laws,
+      warExhaustion: attackerCountry?.warExhaustion,
+      activeMods: state.activeMods,
+      hasHyperMechs: attackerCountry?.unlockedTechs?.includes('mil_mechs_900099'),
     },
   );
+  const attackerFortBreakMult = getExplosiveFortBreakMult(attackerUnits);
   const defPower = computeArmyPower(
     defenderProvince.units,
     state.scenarioId,
     'defense',
     defenderCountry?.tech.military ?? 0,
     {
-      hasFort: defenderProvince.buildings.includes('fort'),
+      hasFort: defenderProvince.buildings.includes('fort') || defenderProvince.buildings.includes('castle'),
+      attackerFortBreakMult,
       hasCoastalDefense: defenderProvince.buildings.includes('coastal_defense'),
       isNavalAssault,
       weather: defenderProvince.weather,
       assimilated: defenderProvince.assimilated,
+      supplied: defenderProvince.supplied,
       difficulty: state.difficulty,
       isPlayerSide: defenderProvince.ownerId === state.playerCountryId,
       isSpectator,
       customBlueprints: state.customBlueprints,
+      laws: defenderCountry?.laws,
+      warExhaustion: defenderCountry?.warExhaustion,
+      activeMods: state.activeMods,
     },
   );
+
+  if (!isSpectator && state.difficulty === 'world_conquest' && attackerId === state.playerCountryId) {
+    return {
+      chancePct: 99,
+      attackerPower: Math.max(100, Math.round(attPower)),
+      defenderPower: Math.round(defPower),
+      ratio: Math.max(2.5, attPower / Math.max(1, defPower)),
+    };
+  }
 
   if (defPower <= 0 || getTotalUnits(defenderProvince.units) <= 0) {
     return {
@@ -287,6 +476,12 @@ export function resolveProvinceBattle(params: {
   hasWaterStorm?: boolean;
   attackerMinisterBonus?: number;
   customBlueprints?: CustomUnitBlueprint[];
+  attackerLaws?: NationalLaws;
+  defenderLaws?: NationalLaws;
+  attackerWarExhaustion?: number;
+  defenderWarExhaustion?: number;
+  activeMods?: CommunityMod[];
+  attackerHyperMechs?: boolean;
 }): {
   event: BattleEvent;
   survivingAttackers: UnitBreakdown;
@@ -309,6 +504,12 @@ export function resolveProvinceBattle(params: {
     hasWaterStorm = false,
     attackerMinisterBonus = 0,
     customBlueprints,
+    attackerLaws,
+    defenderLaws,
+    attackerWarExhaustion,
+    defenderWarExhaustion,
+    activeMods,
+    attackerHyperMechs,
   } = params;
   const defenderId = defenderProvince.ownerId;
   const hasFort = defenderProvince.buildings.includes('fort');
@@ -328,7 +529,12 @@ export function resolveProvinceBattle(params: {
     customBlueprints,
     temperatureC: defenderProvince.temperatureC,
     logisticsTechLevel: attackerLogTech,
+    laws: attackerLaws,
+    warExhaustion: attackerWarExhaustion,
+    activeMods,
+    hasHyperMechs: attackerHyperMechs,
   });
+  const attackerFortBreakMult = getExplosiveFortBreakMult(attackerUnits);
   const defPower = computeArmyPower(
     defenderProvince.units,
     scenarioId,
@@ -336,14 +542,19 @@ export function resolveProvinceBattle(params: {
     defenderMilTech,
     {
       hasFort: hasFort || defenderProvince.buildings.includes('castle'),
+      attackerFortBreakMult,
       hasCoastalDefense,
       isNavalAssault,
       weather: defenderProvince.weather,
       assimilated: defenderProvince.assimilated,
+      supplied: defenderProvince.supplied,
       difficulty,
       isPlayerSide: playerCountryId ? defenderId === playerCountryId : undefined,
       isSpectator,
       customBlueprints,
+      laws: defenderLaws,
+      warExhaustion: defenderWarExhaustion,
+      activeMods,
     },
   );
 
@@ -371,7 +582,11 @@ export function resolveProvinceBattle(params: {
   }
 
   const ratio = attPower / Math.max(1, defPower);
-  const attackerWon = ratio > 1.02;
+  const worldConquestAutoWin =
+    !isSpectator && difficulty === 'world_conquest' && Boolean(playerCountryId) && attackerId === playerCountryId;
+  const worldConquestAutoDefend =
+    !isSpectator && difficulty === 'world_conquest' && Boolean(playerCountryId) && defenderId === playerCountryId;
+  const attackerWon = worldConquestAutoWin || (!worldConquestAutoDefend && ratio > 1.02);
 
   if (attackerWon) {
     const attLossRatio = Math.min(0.75, 0.22 + 0.45 / Math.max(1.02, ratio));
@@ -466,6 +681,11 @@ function computePreTributeBudget(
     ? diff.playerIncomeMult
     : diff.aiEconomyMult;
 
+  const lawBonuses = getNationalLawBonuses(country?.laws);
+  const modIncomeMult = country?.isPlayer && state.activeMods ? getActiveModBonuses(state.activeMods).incomeMult : 1.0;
+  const hasAntimatter = country?.unlockedTechs?.includes('eco_antimatter_900099') ?? false;
+  const antimatterMult = hasAntimatter ? 1.4 : 1.0;
+
   const techMult = 1 + (country?.tech.economy ?? 0) * 0.1;
   const effectiveTaxRate = country?.budgetSliders?.taxRate ?? country?.taxRate ?? 18;
   const taxMult = effectiveTaxRate / 18;
@@ -474,7 +694,13 @@ function computePreTributeBudget(
     : undefined;
   const legacyEcoMult = country?.unlockedLegacyPerks?.includes('leg_merchant_guild') ? 1.15 : 1.0;
   const empireEcoMult = country?.reformedEmpireId === 'great_lechia' ? 1.2 : 1.0;
-  const ministerEconMult = (1 + (finMin?.economyBonus ?? 0)) * legacyEcoMult * empireEcoMult;
+  const ministerEconMult =
+    (1 + (finMin?.economyBonus ?? 0)) *
+    legacyEcoMult *
+    empireEcoMult *
+    lawBonuses.incomeMult *
+    modIncomeMult *
+    antimatterMult;
   const ideologyEcoMult =
     country?.ideology === 'technocracy'
       ? 1.08
@@ -485,7 +711,7 @@ function computePreTributeBudget(
       : 1.0;
   const goldenMult = (country?.goldenAgeDaysLeft ?? 0) > 0 ? 1.2 : 1.0;
   const hasArcology = country?.megaprojects?.includes('deep_ocean_arcology') ?? false;
-  const winterPenalty = hasArcology ? 1.0 : Math.max(0.55, 1 - (state.nuclearWinterLevel ?? 0) * 0.004);
+  const winterPenalty = hasArcology || hasAntimatter ? 1.0 : Math.max(0.55, 1 - (state.nuclearWinterLevel ?? 0) * 0.004);
 
   let taxIncome = 0;
   let factoryAndPortIncome = 0;
@@ -541,14 +767,14 @@ function computePreTributeBudget(
   }
 
   let spaceOceanIncome = 0;
-  const legacySpaceMult = country?.unlockedLegacyPerks?.includes('leg_orbital_ambition') ? 1.3 : 1.0;
+  const legacySpaceMult = (country?.unlockedLegacyPerks?.includes('leg_orbital_ambition') ? 1.3 : 1.0) * lawBonuses.spaceMult;
   for (const nodeId of country?.spaceColonies ?? []) {
     const node = SPACE_OCEAN_NODES.find((n) => n.id === nodeId);
     if (node) spaceOceanIncome += node.incomePerMonth * legacySpaceMult;
   }
-  if (country?.megaprojects?.includes('transcontinental_rail')) spaceOceanIncome += 18;
-  if (country?.megaprojects?.includes('fusion_core')) spaceOceanIncome += 25;
-  if (country?.megaprojects?.includes('deep_ocean_arcology')) spaceOceanIncome += 30;
+  if (country?.megaprojects?.includes('transcontinental_rail')) spaceOceanIncome += 18 * lawBonuses.spaceMult;
+  if (country?.megaprojects?.includes('fusion_core')) spaceOceanIncome += 25 * lawBonuses.spaceMult;
+  if (country?.megaprojects?.includes('deep_ocean_arcology')) spaceOceanIncome += 30 * lawBonuses.spaceMult;
 
   const councilTradeBonus = state.worldCouncil?.passedEffects.includes('res_green_maritime') ? 1.15 : 1.0;
   const faithTradeBonus = country?.resurrectedFaithId === 'hellenic' ? 1.1 : 1.0;
@@ -566,11 +792,12 @@ function computePreTributeBudget(
     councilTradeBonus *
     faithTradeBonus *
     legacyEcoMult *
+    lawBonuses.tradeMult *
     blockadeMult;
 
   const logisticsSave = Math.max(0.75, 1 - (country?.tech.logistics ?? 0) * 0.05);
   const milBudgetMult = (country?.budgetSliders?.militarySpending ?? 100) / 100;
-  const armyUpkeep = totalArmy * 0.00018 * logisticsSave * milBudgetMult;
+  const armyUpkeep = totalArmy * 0.00018 * logisticsSave * milBudgetMult * lawBonuses.upkeepMult;
   const sliderSpendingUpkeep =
     ownedProvs.length *
     (((country?.budgetSliders?.goodsSpending ?? 8) +
@@ -718,7 +945,7 @@ export function computeCountrySummaries(state: GameState): Record<string, Countr
     let spaceBonus = 0;
     for (const nodeId of country?.spaceColonies ?? []) {
       const n = SPACE_OCEAN_NODES.find((sn) => sn.id === nodeId);
-      if (n) spaceBonus += n.powerBonus;
+      if (n) spaceBonus += n.attackBonusPct * 1200;
     }
 
     sum.incomePerTurn = Number(net.toFixed(1));

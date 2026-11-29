@@ -1,5 +1,6 @@
 import React from 'react';
 import {
+  BellOff,
   Bot,
   Flame,
   Gauge,
@@ -7,10 +8,12 @@ import {
   Layout,
   Mic,
   Monitor,
+  Shield,
   ShieldCheck,
   Volume2,
   VolumeX,
   X,
+  ZoomIn,
 } from 'lucide-react';
 import { AI_AGGRESSIVENESS_CONFIG } from '../data/scenarios';
 import { type FpsCap, glassClass } from '../game/performance';
@@ -50,10 +53,16 @@ export function SettingsModal({
   onToggleVoice,
   uiMode,
   onChangeUiMode,
+  uiZoom = 100,
+  onChangeUiZoom,
   peacefulStartEnabled = true,
   onTogglePeacefulStart,
+  natoArticle5Enabled = true,
+  onToggleNatoArticle5,
   aiAggressiveness = 'normal',
   onChangeAiAggressiveness,
+  quietCornerAlerts = true,
+  onToggleQuietCornerAlerts,
   t,
 }: {
   isOpen: boolean;
@@ -73,10 +82,16 @@ export function SettingsModal({
   onToggleVoice?: () => void;
   uiMode: UiMode;
   onChangeUiMode: (mode: UiMode) => void;
+  uiZoom?: number;
+  onChangeUiZoom?: (zoom: number) => void;
   peacefulStartEnabled?: boolean;
   onTogglePeacefulStart?: () => void;
+  natoArticle5Enabled?: boolean;
+  onToggleNatoArticle5?: () => void;
   aiAggressiveness?: AiAggressiveness;
   onChangeAiAggressiveness?: (aggr: AiAggressiveness) => void;
+  quietCornerAlerts?: boolean;
+  onToggleQuietCornerAlerts?: () => void;
   t: Translations;
 }) {
   if (!isOpen) return null;
@@ -92,7 +107,7 @@ export function SettingsModal({
       <div className={`w-full max-w-lg rounded-2xl border shadow-2xl overflow-hidden ${glassClass(effectiveTier)}`}>
         <div className="flex items-center justify-between px-6 py-4 border-b border-slate-800/80 bg-slate-950/60">
           <h2 id="settings-title" className="font-display text-base font-bold text-white">
-            {t.settings} — VERSION 4.0
+            {t.settings} — VERSION 8.1
           </h2>
           <button
             type="button"
@@ -127,6 +142,103 @@ export function SettingsModal({
                 </button>
               </div>
               <p className="text-[11px] text-slate-300 leading-snug">{t.peacefulStartDesc}</p>
+            </div>
+          )}
+
+          {/* Always-Unlocked NATO Mode (Article 5) Toggle */}
+          {onToggleNatoArticle5 && (
+            <div className="rounded-xl border border-sky-500/35 bg-sky-950/20 p-3.5 space-y-2">
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2 text-xs font-bold text-sky-200">
+                  <Shield size={16} className="text-sky-400 shrink-0" />
+                  <span>{t.natoModeLabel}</span>
+                </div>
+                <button
+                  type="button"
+                  data-testid="settings-nato-toggle"
+                  onClick={onToggleNatoArticle5}
+                  className={`px-3.5 py-1.5 rounded-lg text-xs font-extrabold cursor-pointer shrink-0 ${
+                    natoArticle5Enabled
+                      ? 'bg-sky-400 text-slate-950'
+                      : 'bg-slate-800 text-slate-300'
+                  }`}
+                >
+                  {natoArticle5Enabled ? 'ON' : 'OFF'}
+                </button>
+              </div>
+              <p className="text-[11px] text-slate-300 leading-snug">{t.natoModeDesc}</p>
+            </div>
+          )}
+
+          {/* Quiet Corner Alerts Toggle (ON by default) */}
+          {onToggleQuietCornerAlerts && (
+            <div className="rounded-xl border border-amber-500/35 bg-amber-950/15 p-3.5 space-y-2">
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2 text-xs font-bold text-amber-200">
+                  <BellOff size={16} className="text-amber-400 shrink-0" />
+                  <span>{t.quietCornerAlertsLabel}</span>
+                </div>
+                <button
+                  type="button"
+                  data-testid="settings-quiet-alerts-toggle"
+                  onClick={onToggleQuietCornerAlerts}
+                  className={`px-3.5 py-1.5 rounded-lg text-xs font-extrabold cursor-pointer shrink-0 ${
+                    quietCornerAlerts
+                      ? 'bg-amber-400 text-slate-950'
+                      : 'bg-slate-800 text-slate-300'
+                  }`}
+                >
+                  {quietCornerAlerts ? 'ON' : 'OFF'}
+                </button>
+              </div>
+              <p className="text-[11px] text-slate-300 leading-snug">{t.quietCornerAlertsDesc}</p>
+            </div>
+          )}
+
+          {/* UI Zoom Scale (85%-150%) + Eat a Carrot (+25% Vision -> 125%) */}
+          {onChangeUiZoom && (
+            <div className="rounded-xl border border-amber-500/35 bg-amber-950/15 p-3.5 space-y-2.5">
+              <div className="flex items-center justify-between gap-2 text-xs font-semibold text-amber-200">
+                <span className="flex items-center gap-2">
+                  <ZoomIn size={14} className="text-amber-400" />
+                  {t.uiZoomLabel}
+                </span>
+                <span data-testid="ui-zoom-value" className="font-mono-num font-extrabold text-white">
+                  {uiZoom}%
+                </span>
+              </div>
+              <input
+                type="range"
+                data-testid="ui-zoom-slider"
+                min={85}
+                max={150}
+                step={5}
+                value={uiZoom}
+                onChange={(e) => onChangeUiZoom(Number(e.target.value))}
+                className="w-full accent-amber-400 cursor-pointer"
+              />
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  data-testid="eat-carrot-btn"
+                  onClick={() => onChangeUiZoom(125)}
+                  className={`flex-1 py-1.5 px-3 rounded-lg border text-xs font-extrabold cursor-pointer transition-colors ${
+                    uiZoom === 125
+                      ? 'border-orange-400 bg-orange-500 text-slate-950'
+                      : 'border-orange-500/50 bg-orange-500/15 text-orange-200 hover:bg-orange-500/25'
+                  }`}
+                >
+                  {t.eatCarrotBtn}
+                </button>
+                <button
+                  type="button"
+                  data-testid="reset-zoom-btn"
+                  onClick={() => onChangeUiZoom(100)}
+                  className="py-1.5 px-3 rounded-lg border border-slate-700 bg-slate-900 text-xs font-bold text-slate-200 hover:text-white cursor-pointer"
+                >
+                  100%
+                </button>
+              </div>
             </div>
           )}
 

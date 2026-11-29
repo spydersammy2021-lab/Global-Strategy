@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef } from 'react';
-import { Crosshair, Maximize2, Minus, Plus } from 'lucide-react';
+import { Brush, Crosshair, Maximize2, Minus, Plus } from 'lucide-react';
 import { MAJOR_CITIES } from '../data/cities';
 import {
   CULTURE_LABELS,
@@ -16,11 +16,13 @@ import type {
   FlagPattern,
   GameState,
   Language,
+  LocalizedText,
   MapOverlayMode,
   PerformanceMode,
   StraitBlockadeId,
 } from '../game/types';
 import { temperatureToHex } from '../game/weather';
+import { loc } from '../i18n/translations';
 import { drawCanvasFlag } from './FlagBadge';
 
 interface Camera {
@@ -36,6 +38,160 @@ const PARTICLE_SEED = Array.from({ length: PARTICLE_COUNT }, (_, i) => ({
   speed: 0.7 + ((i * 19) % 10) * 0.08,
   size: 1.5 + (i % 3) * 0.65,
 }));
+
+const OCEAN_AND_SEA_LABELS: Array<{
+  id: string;
+  kind: 'ocean' | 'sea';
+  lon: number;
+  lat: number;
+  label: LocalizedText;
+}> = [
+  { id: 'pacific_w', kind: 'ocean', lon: -148, lat: 4, label: { en: 'PACIFIC OCEAN', pl: 'OCEAN SPOKOJNY', szl: 'SPOKOJNY ÔCEAN', csb: 'SPÒKÓJNY ÒCEAN', de: 'PAZIFISCHER OZEAN', uk: 'ТИХИЙ ОКЕАН', fr: 'OCÉAN PACIFIQUE', es: 'OCÉANO PACÍFICO' } },
+  { id: 'atlantic', kind: 'ocean', lon: -36, lat: 18, label: { en: 'ATLANTIC OCEAN', pl: 'OCEAN ATLANTYCKI', szl: 'ATLANTYCKI ÔCEAN', csb: 'ATLANTICZNY ÒCEAN', de: 'ATLANTISCHER OZEAN', uk: 'АТЛАНТИЧНИЙ ОКЕАН', fr: 'OCÉAN ATLANTIQUE', es: 'OCÉANO ATLÁNTICO' } },
+  { id: 'indian', kind: 'ocean', lon: 78, lat: -18, label: { en: 'INDIAN OCEAN', pl: 'OCEAN INDYJSKI', szl: 'INDYJSKI ÔCEAN', csb: 'INDYJSCZI ÒCEAN', de: 'INDISCHER OZEAN', uk: 'ІНДІЙСЬКИЙ ОКЕАН', fr: 'OCÉAN INDIEN', es: 'OCÉANO ÍNDICO' } },
+  { id: 'arctic', kind: 'ocean', lon: 15, lat: 79, label: { en: 'ARCTIC OCEAN', pl: 'OCEAN ARKTYCZNY', szl: 'ARKTYCZNY ÔCEAN', csb: 'ARKTICZNY ÒCEAN', de: 'ARKTISCHER OZEAN', uk: 'ПІВНІЧНИЙ ЛЬОДОВИТИЙ ОКЕАН', fr: 'OCÉAN ARCTIQUE', es: 'OCÉANO ÁRTICO' } },
+  { id: 'southern', kind: 'ocean', lon: 20, lat: -62, label: { en: 'SOUTHERN OCEAN', pl: 'OCEAN POŁUDNIOWY', szl: 'POŁEDNIOWY ÔCEAN', csb: 'PÔŁNIOWI ÒCEAN', de: 'SÜDLICHER OZEAN', uk: 'ПІВДЕННИЙ ОКЕАН', fr: 'OCÉAN AUSTRAL', es: 'OCÉANO ANTÁRTICO' } },
+  { id: 'baltic', kind: 'sea', lon: 19.2, lat: 57.6, label: { en: 'Baltic Sea', pl: 'Morze Bałtyckie', szl: 'Bałtycke Morze', csb: 'Bôłt', de: 'Ostsee', uk: 'Балтійське море', fr: 'Mer Baltique', es: 'Mar Báltico' } },
+  { id: 'mediterranean', kind: 'sea', lon: 17.5, lat: 35.4, label: { en: 'Mediterranean Sea', pl: 'Morze Śródziemne', szl: 'Strzōdziymne Morze', csb: 'Strzódzemnô Mòrze', de: 'Mittelmeer', uk: 'Середземне море', fr: 'Mer Méditerranée', es: 'Mar Mediterráneo' } },
+  { id: 'black_sea', kind: 'sea', lon: 34.2, lat: 43.3, label: { en: 'Black Sea', pl: 'Morze Czarne', szl: 'Czŏrne Morze', csb: 'Czôrné Mòrze', de: 'Schwarzes Meer', uk: 'Чорне море', fr: 'Mer Noire', es: 'Mar Negro' } },
+  { id: 'north_sea', kind: 'sea', lon: 3.4, lat: 56.5, label: { en: 'North Sea', pl: 'Morze Północne', szl: 'Pōłnocne Morze', csb: 'Nordowé Mòrze', de: 'Nordsee', uk: 'Північне море', fr: 'Mer du Nord', es: 'Mar del Norte' } },
+  { id: 'red_sea', kind: 'sea', lon: 38.4, lat: 20.5, label: { en: 'Red Sea', pl: 'Morze Czerwone', szl: 'Czyrwōne Morze', csb: 'Czerwioné Mòrze', de: 'Rotes Meer', uk: 'Червоне море', fr: 'Mer Rouge', es: 'Mar Rojo' } },
+  { id: 'south_china', kind: 'sea', lon: 114.2, lat: 13.5, label: { en: 'South China Sea', pl: 'Morze Południowochińskie', szl: 'Połedniowochińske Morze', csb: 'Pôłniowòchińsczé Mòrze', de: 'Südchinesisches Meer', uk: 'Південнокитайське море', fr: 'Mer de Chine méridionale', es: 'Mar de la China Meridional' } },
+  { id: 'caribbean', kind: 'sea', lon: -75.5, lat: 15.8, label: { en: 'Caribbean Sea', pl: 'Morze Karaibskie', szl: 'Karaibske Morze', csb: 'Karaibsczé Mòrze', de: 'Karibisches Meer', uk: 'Карибське море', fr: 'Mer des Caraïbes', es: 'Mar Caribe' } },
+];
+
+function getBiomeReliefFill(provId: string, centroidY: number, centroidX: number): { fill: string; isMountain: boolean } | null {
+  const latApprox = 90 - (centroidY / WORLD_HEIGHT) * 180;
+  const lonApprox = (centroidX / WORLD_WIDTH) * 360 - 180;
+  // Polar ice & high Arctic/Antarctica
+  if (provId.startsWith('010_') || Math.abs(latApprox) > 64) {
+    return { fill: 'rgba(203, 213, 225, 0.22)', isMountain: false };
+  }
+  // Major mountain ranges: Himalayas/Tibet, Andes, Rockies, Alps/Carpathians, Caucasus/Urals
+  const isHimalayas = latApprox > 25 && latApprox < 44 && lonApprox > 68 && lonApprox < 104;
+  const isAndes = latApprox > -46 && latApprox < 11 && lonApprox > -79 && lonApprox < -63;
+  const isRockies = latApprox > 31 && latApprox < 62 && lonApprox > -126 && lonApprox < -104;
+  const isAlpsCarpathians = latApprox > 43 && latApprox < 50 && lonApprox > 5 && lonApprox < 27;
+  const isUralsCaucasus = (latApprox > 40 && latApprox < 44 && lonApprox > 39 && lonApprox < 49) || (latApprox > 51 && latApprox < 68 && lonApprox > 56 && lonApprox < 63);
+  if (isHimalayas || isAndes || isRockies || isAlpsCarpathians || isUralsCaucasus) {
+    return { fill: 'rgba(15, 23, 42, 0.28)', isMountain: true };
+  }
+  // Great deserts: Sahara, Arabian, Mojave/Sonora, Outback, Gobi
+  if (
+    (Math.abs(latApprox) >= 16 && Math.abs(latApprox) <= 34 && ((lonApprox > -16 && lonApprox < 62) || (lonApprox > 114 && lonApprox < 148) || (lonApprox > -118 && lonApprox < -102))) ||
+    (latApprox > 37 && latApprox < 46 && lonApprox > 86 && lonApprox < 112)
+  ) {
+    return { fill: 'rgba(217, 119, 6, 0.16)', isMountain: false };
+  }
+  // Tropical rainforests: Amazon, Congo, Maritime SE Asia
+  if (Math.abs(latApprox) < 12) {
+    return { fill: 'rgba(5, 150, 105, 0.14)', isMountain: false };
+  }
+  // Temperate plains/steppe slight depth
+  return { fill: 'rgba(30, 41, 59, 0.08)', isMountain: false };
+}
+
+interface SolarPlanetNode {
+  blocCountryId: string;
+  orbitR: number;
+  wx: number;
+  wy: number;
+  radius: number;
+  planetColor: string;
+  highlightColor: string;
+  atmosphereColor: string;
+  hasRings?: boolean;
+  label: LocalizedText;
+}
+
+const SOLAR_SUN_POS: [number, number] = [210, 480];
+
+const SOLAR_PLANET_NODES: SolarPlanetNode[] = [
+  {
+    blocCountryId: '616',
+    orbitR: 410,
+    wx: 615,
+    wy: 455,
+    radius: 56,
+    planetColor: '#1d4ed8',
+    highlightColor: '#22c55e',
+    atmosphereColor: 'rgba(56, 189, 248, 0.55)',
+    label: { en: 'TERRA PRIME (EARTH)', pl: 'ZIEMIA PRIME', szl: 'ZIYMIA PRIME', csb: 'ZEMIA PRIME', de: 'TERRA PRIME', uk: 'ЗЕМЛЯ PRIME', fr: 'TERRE PRIME', es: 'TIERRA PRIME' },
+  },
+  {
+    blocCountryId: '840',
+    orbitR: 530,
+    wx: 735,
+    wy: 305,
+    radius: 28,
+    planetColor: '#94a3b8',
+    highlightColor: '#e2e8f0',
+    atmosphereColor: 'rgba(226, 232, 240, 0.38)',
+    label: { en: 'LUNA (ARTEMIS)', pl: 'KSIĘŻYC (ARTEMIS)', szl: 'MIESIŌNCZEK', csb: 'MIESĄDZ', de: 'MOND (ARTEMIS)', uk: 'МІСЯЦЬ', fr: 'LUNE (ARTÉMIS)', es: 'LUNA (ARTEMIS)' },
+  },
+  {
+    blocCountryId: '643',
+    orbitR: 775,
+    wx: 975,
+    wy: 535,
+    radius: 47,
+    planetColor: '#c2410c',
+    highlightColor: '#fb923c',
+    atmosphereColor: 'rgba(249, 115, 22, 0.48)',
+    label: { en: 'MARS (OLYMPUS)', pl: 'MARS (OLYMPUS)', szl: 'MARS', csb: 'MARS', de: 'MARS', uk: 'МАРС', fr: 'MARS', es: 'MARTE' },
+  },
+  {
+    blocCountryId: '156',
+    orbitR: 1060,
+    wx: 1265,
+    wy: 395,
+    radius: 36,
+    planetColor: '#6d28d9',
+    highlightColor: '#c084fc',
+    atmosphereColor: 'rgba(168, 85, 247, 0.45)',
+    label: { en: 'CERES & BELT', pl: 'CERES I PAS PLANETOID', szl: 'CERES', csb: 'CERES', de: 'CERES-GÜRTEL', uk: 'ЦЕРЕРА', fr: 'CÉRÈS', es: 'CERES' },
+  },
+  {
+    blocCountryId: '036',
+    orbitR: 1320,
+    wx: 1525,
+    wy: 575,
+    radius: 45,
+    planetColor: '#0284c7',
+    highlightColor: '#67e8f9',
+    atmosphereColor: 'rgba(34, 211, 238, 0.5)',
+    label: { en: 'EUROPA (JOVIAN)', pl: 'EUROPA (JOWISZ)', szl: 'OJROPA', csb: 'EÙROPA', de: 'EUROPA', uk: 'ЄВРОПА', fr: 'EUROPE', es: 'EUROPA' },
+  },
+  {
+    blocCountryId: '076',
+    orbitR: 1580,
+    wx: 1785,
+    wy: 375,
+    radius: 52,
+    planetColor: '#b45309',
+    highlightColor: '#fbbf24',
+    atmosphereColor: 'rgba(245, 158, 11, 0.52)',
+    hasRings: true,
+    label: { en: 'TITAN (SATURN)', pl: 'TYTAN (SATURN)', szl: 'TYTAN', csb: 'TYTAN', de: 'TITAN', uk: 'ТИТАН', fr: 'TITAN', es: 'TITÁN' },
+  },
+];
+
+const COSMIC_STARS = Array.from({ length: 160 }, (_, i) => ({
+  x: ((i * 317 + 43) % WORLD_WIDTH),
+  y: ((i * 193 + 71) % WORLD_HEIGHT),
+  r: 0.65 + (i % 4) * 0.45,
+  alpha: 0.25 + (i % 5) * 0.14,
+}));
+
+const BELT_ASTEROIDS = Array.from({ length: 78 }, (_, i) => {
+  const ang = -0.34 + (i / 78) * 0.68;
+  const dist = 1025 + ((i * 37) % 72);
+  return {
+    x: SOLAR_SUN_POS[0] + Math.cos(ang) * dist,
+    y: SOLAR_SUN_POS[1] + Math.sin(ang) * dist * 0.85,
+    r: 1.5 + (i % 3) * 1.1,
+  };
+});
 
 function formatCounterTroops(troops: number): string {
   if (troops >= 1_000_000) return `${(troops / 1_000_000).toFixed(2)}M`;
@@ -55,6 +211,7 @@ function drawRectangularArmyCounter(
   fontSize: number,
   baseScale: number,
 ): { x1: number; y1: number; x2: number; y2: number } {
+  ctx.save();
   const padX = 2.6 / baseScale;
   const flagW = fontSize * 1.42;
   const flagH = fontSize * 0.96;
@@ -94,6 +251,7 @@ function drawRectangularArmyCounter(
   ctx.textBaseline = 'middle';
   ctx.fillStyle = textColor;
   ctx.fillText(label, fx + flagW + gap, by1 + boxH * 0.53);
+  ctx.restore();
 
   return { x1: bx1, y1: by1, x2: bx1 + boxW, y2: by1 + boxH };
 }
@@ -219,6 +377,9 @@ export function WorldMapCanvas({
   selectedProvinceId,
   marchSourceProvinceId,
   mapOverlayMode = 'political',
+  brushSelectMode = false,
+  onToggleBrushSelect,
+  onBrushQueueMove,
   onSelectProvince,
   onSelectCity,
   onToggleStraitBlockade,
@@ -236,6 +397,9 @@ export function WorldMapCanvas({
   selectedProvinceId: string | null;
   marchSourceProvinceId: string | null;
   mapOverlayMode?: MapOverlayMode;
+  brushSelectMode?: boolean;
+  onToggleBrushSelect?: () => void;
+  onBrushQueueMove?: (fromProvinceId: string, toProvinceId: string) => void;
   onSelectProvince: (provinceId: string) => void;
   onSelectCity?: (cityId: string) => void;
   onToggleStraitBlockade?: (straitId: StraitBlockadeId) => void;
@@ -251,6 +415,10 @@ export function WorldMapCanvas({
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const localFpsRef = useRef<HTMLSpanElement>(null);
+  const brushTrailRef = useRef<string[]>([]);
+  const brushQueuedPairsRef = useRef<Set<string>>(new Set());
+  const brushModeRef = useRef(brushSelectMode);
+  brushModeRef.current = brushSelectMode;
 
   const mapData = useMemo(() => buildWorldMapData(), []);
   const projectedCities = useMemo(
@@ -268,6 +436,17 @@ export function WorldMapCanvas({
         return pt ? { strait: s, wx: pt[0], wy: pt[1] } : null;
       }).filter(
         (item): item is { strait: (typeof STRATEGIC_STRAITS)[number]; wx: number; wy: number } =>
+          item !== null,
+      ),
+    [],
+  );
+  const projectedWaterLabels = useMemo(
+    () =>
+      OCEAN_AND_SEA_LABELS.map((w) => {
+        const pt = projectLonLat(w.lon, w.lat);
+        return pt ? { ...w, wx: pt[0], wy: pt[1] } : null;
+      }).filter(
+        (item): item is (typeof OCEAN_AND_SEA_LABELS)[number] & { wx: number; wy: number } =>
           item !== null,
       ),
     [],
@@ -342,6 +521,9 @@ export function WorldMapCanvas({
   }, [mapData]);
 
   const initialCam = useMemo<Camera>(() => {
+    if (state.scenarioId === 'planetary_worlds') {
+      return { x: WORLD_WIDTH * 0.5, y: WORLD_HEIGHT * 0.49, zoom: 1.06 };
+    }
     if (state.gameMode === 'bot_spectator') {
       const warsaw = state.provinces['616_p0'];
       if (warsaw) return { x: warsaw.centroid[0], y: warsaw.centroid[1], zoom: 2.35 };
@@ -377,6 +559,8 @@ export function WorldMapCanvas({
     camY: 0,
   });
   const dirtyRef = useRef<boolean>(true);
+  const staticCacheCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const staticCacheKeyRef = useRef<string>('');
   const stateRef = useRef(state);
   const selectedRef = useRef(selectedProvinceId);
   const marchSrcRef = useRef(marchSourceProvinceId);
@@ -396,7 +580,24 @@ export function WorldMapCanvas({
   effectiveTierRef.current = effectiveTier;
   fpsCapRef.current = fpsCap;
   modalOpenRef.current = modalOpen;
-  dirtyRef.current = true;
+
+  useEffect(() => {
+    dirtyRef.current = true;
+  }, [
+    state.provinces,
+    state.countries,
+    state.orders,
+    state.recentMissiles,
+    state.mapPulses,
+    state.orbitalExplosions,
+    state.simPaused,
+    selectedProvinceId,
+    marchSourceProvinceId,
+    mapOverlayMode,
+    activeBattles,
+    lang,
+    effectiveTier,
+  ]);
 
   useEffect(() => {
     if (focusTarget) {
@@ -411,6 +612,7 @@ export function WorldMapCanvas({
 
   useEffect(() => {
     camRef.current = initialCam;
+    staticCacheKeyRef.current = '';
     dirtyRef.current = true;
   }, [initialCam]);
 
@@ -496,6 +698,9 @@ export function WorldMapCanvas({
       const activePulses = (st.mapPulses ?? []).filter((p) => nowMs - p.createdAt < 4600);
       const activeAirlifts = (st.airliftVisuals ?? []).filter((a) => nowMs - a.createdAt < 4800);
       const activeSats = (st.activeSatellites ?? []).filter((s) => s.expiresDay >= st.totalDays);
+      const activeConvoys = (st.convoyVisuals ?? []).filter((c) => nowMs - c.createdAt < 9000);
+      const activeExplosions = (st.orbitalExplosions ?? []).filter((ex) => nowMs - ex.createdAt < 6500);
+      const activeBubbles = (st.aiSpeechBubbles ?? []).filter((b) => nowMs - b.createdAt < 8500);
 
       const hasContinuousEffects =
         battlesRef.current.length > 0 ||
@@ -504,6 +709,9 @@ export function WorldMapCanvas({
         activePulses.length > 0 ||
         activeAirlifts.length > 0 ||
         activeSats.length > 0 ||
+        activeConvoys.length > 0 ||
+        activeExplosions.length > 0 ||
+        activeBubbles.length > 0 ||
         overlay === 'logistics' ||
         !st.simPaused;
       const hasActiveWars =
@@ -551,51 +759,6 @@ export function WorldMapCanvas({
       const inView = (x: number, y: number) =>
         x >= viewMinX && x <= viewMaxX && y >= viewMinY && y <= viewMaxY;
 
-      ctx.save();
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-
-      // 1. Bathymetric Imperial Deep Ocean (#03060E -> #0B1933)
-      const oceanGrad = ctx.createRadialGradient(
-        width * 0.5,
-        height * 0.45,
-        40,
-        width * 0.5,
-        height * 0.5,
-        Math.max(width, height) * 0.78,
-      );
-      oceanGrad.addColorStop(0, overlay === 'thermal' ? '#091426' : '#0B1932');
-      oceanGrad.addColorStop(0.7, '#050C1B');
-      oceanGrad.addColorStop(1, '#03060E');
-      ctx.fillStyle = oceanGrad;
-      ctx.fillRect(0, 0, width, height);
-
-      ctx.translate(width * 0.5, height * 0.5);
-      ctx.scale(baseScale, baseScale);
-      ctx.translate(-cam.x, -cam.y);
-
-      // Subtle Bronze Meridian Graticule Grid (Viewport-clamped)
-      ctx.strokeStyle = 'rgba(234, 179, 8, 0.055)';
-      ctx.lineWidth = 0.9 / baseScale;
-      ctx.beginPath();
-      const gxStart = Math.max(0, Math.floor(viewMinX / 200) * 200);
-      const gxEnd = Math.min(WORLD_WIDTH, Math.ceil(viewMaxX / 200) * 200);
-      const gyStart = Math.max(0, Math.floor(viewMinY / 200) * 200);
-      const gyEnd = Math.min(WORLD_HEIGHT, Math.ceil(viewMaxY / 200) * 200);
-      for (let gx = gxStart; gx <= gxEnd; gx += 200) {
-        ctx.moveTo(gx, gyStart);
-        ctx.lineTo(gx, gyEnd);
-      }
-      for (let gy = gyStart; gy <= gyEnd; gy += 200) {
-        ctx.moveTo(gxStart, gy);
-        ctx.lineTo(gxEnd, gy);
-      }
-      ctx.stroke();
-
-      if (cachedPaths.antarcticaPath && viewMaxY > WORLD_HEIGHT * 0.78) {
-        ctx.fillStyle = overlay === 'thermal' ? '#1E3A8A' : '#131F36';
-        ctx.fill(cachedPaths.antarcticaPath);
-      }
-
       const selId = selectedRef.current;
       const hoverId = hoveredIdRef.current;
       const marchSrc = marchSrcRef.current ? st.provinces[marchSrcRef.current] : null;
@@ -609,173 +772,547 @@ export function WorldMapCanvas({
         highlightSrc ? [...highlightSrc.neighbors, ...highlightSrc.seaNeighbors] : [],
       );
       const battleProvSet = new Set<string>(battlesRef.current.map((b) => b.provinceId));
-
-      // 2. Luminous Sea Lanes / Naval Corridors (Viewport culled)
-      if (highlightSrc || cam.zoom >= 1.4 || overlay === 'logistics') {
-        ctx.save();
-        ctx.setLineDash([6 / baseScale, 6 / baseScale]);
-        ctx.strokeStyle = marchSrc
-          ? 'rgba(125, 211, 252, 0.85)'
-          : overlay === 'logistics'
-          ? 'rgba(56, 189, 248, 0.45)'
-          : 'rgba(56, 189, 248, 0.25)';
-        ctx.lineWidth = (marchSrc ? 1.85 : overlay === 'logistics' ? 1.3 : 0.95) / baseScale;
-        ctx.beginPath();
-        for (const p of Object.values(st.provinces)) {
-          if (!inView(p.centroid[0], p.centroid[1])) continue;
-          for (const sId of p.seaNeighbors) {
-            if (p.id < sId) {
-              const target = st.provinces[sId];
-              if (target && Math.abs(p.centroid[0] - target.centroid[0]) < 950) {
-                ctx.moveTo(p.centroid[0], p.centroid[1]);
-                ctx.lineTo(target.centroid[0], target.centroid[1]);
-              }
-            }
-          }
-        }
-        ctx.stroke();
-        ctx.restore();
-      }
-
-      // 3. Viewport-Culled Provinces (Political / Thermal °C / Logistics & Rail)
-      const frontPulse = 0.55 + 0.45 * Math.sin(now * 0.005);
       const provList = mapData.provinces;
       const visibleProvs: Array<(typeof st.provinces)[string]> = [];
 
+      // DEDICATED SOLAR SYSTEM COSMIC MAP FOR 'planetary_worlds' SCENARIO
+      if (st.scenarioId === 'planetary_worlds') {
+        ctx.save();
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        const spaceBg = ctx.createRadialGradient(width * 0.18, height * 0.5, 20, width * 0.55, height * 0.5, Math.max(width, height) * 0.85);
+        spaceBg.addColorStop(0, '#18142c');
+        spaceBg.addColorStop(0.45, '#090d1a');
+        spaceBg.addColorStop(1, '#04060c');
+        ctx.fillStyle = spaceBg;
+        ctx.fillRect(0, 0, width, height);
+
+        ctx.translate(width * 0.5, height * 0.5);
+        ctx.scale(baseScale, baseScale);
+        ctx.translate(-cam.x, -cam.y);
+
+        // Starfield
+        for (const star of COSMIC_STARS) {
+          ctx.fillStyle = `rgba(226, 232, 240, ${star.alpha})`;
+          ctx.beginPath();
+          ctx.arc(star.x, star.y, star.r / baseScale, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        // Orbital paths around the Sun
+        for (const node of SOLAR_PLANET_NODES) {
+          ctx.strokeStyle = 'rgba(200, 162, 74, 0.16)';
+          ctx.lineWidth = 1.0 / baseScale;
+          ctx.setLineDash([4 / baseScale, 5 / baseScale]);
+          ctx.beginPath();
+          ctx.ellipse(SOLAR_SUN_POS[0], SOLAR_SUN_POS[1], node.orbitR, node.orbitR * 0.86, 0, -0.55, 0.55);
+          ctx.stroke();
+        }
+        ctx.setLineDash([]);
+
+        // Asteroid Belt
+        ctx.fillStyle = 'rgba(148, 163, 184, 0.55)';
+        for (const ast of BELT_ASTEROIDS) {
+          ctx.beginPath();
+          ctx.arc(ast.x, ast.y, ast.r / baseScale, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        // Glowing Sun
+        const sunGlow = ctx.createRadialGradient(SOLAR_SUN_POS[0], SOLAR_SUN_POS[1], 16, SOLAR_SUN_POS[0], SOLAR_SUN_POS[1], 165);
+        sunGlow.addColorStop(0, '#FEF08A');
+        sunGlow.addColorStop(0.38, 'rgba(251, 146, 60, 0.72)');
+        sunGlow.addColorStop(1, 'rgba(234, 88, 12, 0)');
+        ctx.fillStyle = sunGlow;
+        ctx.beginPath();
+        ctx.arc(SOLAR_SUN_POS[0], SOLAR_SUN_POS[1], 165, 0, Math.PI * 2);
+        ctx.fill();
+
+        const sunCore = ctx.createRadialGradient(SOLAR_SUN_POS[0] - 18, SOLAR_SUN_POS[1] - 18, 8, SOLAR_SUN_POS[0], SOLAR_SUN_POS[1], 76);
+        sunCore.addColorStop(0, '#FFFBEB');
+        sunCore.addColorStop(0.65, '#F59E0B');
+        sunCore.addColorStop(1, '#C2410C');
+        ctx.fillStyle = sunCore;
+        ctx.beginPath();
+        ctx.arc(SOLAR_SUN_POS[0], SOLAR_SUN_POS[1], 76, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Lunar sub-orbit around Earth
+        const earthNode = SOLAR_PLANET_NODES[0];
+        ctx.strokeStyle = 'rgba(148, 163, 184, 0.28)';
+        ctx.lineWidth = 0.9 / baseScale;
+        ctx.beginPath();
+        ctx.arc(earthNode.wx, earthNode.wy, 190, 0, Math.PI * 2);
+        ctx.stroke();
+
+        // Map each planet bloc to its current controller & aggregate forces
+        const blocPosMap: Record<string, [number, number]> = {};
+        const selectedOwnerId = selProv?.ownerId ?? null;
+        for (const node of SOLAR_PLANET_NODES) {
+          blocPosMap[node.blocCountryId] = [node.wx, node.wy];
+        }
+
+        // Interplanetary supply/fleet corridors
+        ctx.strokeStyle = 'rgba(56, 189, 248, 0.14)';
+        ctx.lineWidth = 1.1 / baseScale;
+        ctx.setLineDash([5 / baseScale, 5 / baseScale]);
+        for (let i = 0; i < SOLAR_PLANET_NODES.length - 1; i++) {
+          const a = SOLAR_PLANET_NODES[i];
+          const b = SOLAR_PLANET_NODES[i + 1];
+          ctx.beginPath();
+          ctx.moveTo(a.wx, a.wy);
+          ctx.lineTo(b.wx, b.wy);
+          ctx.stroke();
+        }
+        ctx.setLineDash([]);
+
+        // Active orbital fleet orders between worlds
+        const pulseP = (now % 1200) / 1200;
+        for (const order of st.orders) {
+          const fp = st.provinces[order.fromProvinceId];
+          const tp = st.provinces[order.toProvinceId];
+          if (!fp || !tp) continue;
+          const pFrom = blocPosMap[fp.ownerId] ?? blocPosMap[order.countryId] ?? [SOLAR_PLANET_NODES[0].wx, SOLAR_PLANET_NODES[0].wy];
+          const pTo = blocPosMap[tp.ownerId] ?? [SOLAR_PLANET_NODES[2].wx, SOLAR_PLANET_NODES[2].wy];
+          if (Math.hypot(pTo[0] - pFrom[0], pTo[1] - pFrom[1]) < 4) continue;
+          const midX = (pFrom[0] + pTo[0]) * 0.5;
+          const midY = (pFrom[1] + pTo[1]) * 0.5 - 65;
+          ctx.strokeStyle = order.isAttack ? '#EF4444' : '#38BDF8';
+          ctx.lineWidth = 2.6 / baseScale;
+          ctx.beginPath();
+          ctx.moveTo(pFrom[0], pFrom[1]);
+          ctx.quadraticCurveTo(midX, midY, pTo[0], pTo[1]);
+          ctx.stroke();
+          const tFrac = Math.max(0.08, Math.min(0.92, order.progress || pulseP));
+          const invT = 1 - tFrac;
+          const fx = invT * invT * pFrom[0] + 2 * invT * tFrac * midX + tFrac * tFrac * pTo[0];
+          const fy = invT * invT * pFrom[1] + 2 * invT * tFrac * midY + tFrac * tFrac * pTo[1];
+          ctx.fillStyle = '#FEF08A';
+          ctx.beginPath();
+          ctx.arc(fx, fy, 5.5 / baseScale, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        // Draw each shaded planet/moon node
+        for (const node of SOLAR_PLANET_NODES) {
+          const blocProvs = Object.values(st.provinces).filter((p) => p.ownerId === node.blocCountryId || p.originalCountryId === node.blocCountryId);
+          // Majority controller of the planet's provinces
+          const ownerCounts: Record<string, number> = {};
+          let planetTroops = 0;
+          for (const bp of blocProvs) {
+            ownerCounts[bp.ownerId] = (ownerCounts[bp.ownerId] ?? 0) + 1;
+            planetTroops += getTotalUnits(bp.units);
+          }
+          const controllerId =
+            Object.entries(ownerCounts).sort((a, b) => b[1] - a[1])[0]?.[0] ?? node.blocCountryId;
+          const controller = st.countries[controllerId] ?? st.countries[node.blocCountryId];
+          const isSelectedWorld = selectedOwnerId === node.blocCountryId || (selProv && blocProvs.some((p) => p.id === selProv.id));
+          const isPlayerWorld = controllerId === st.playerCountryId;
+
+          // Saturn-style ring back half
+          if (node.hasRings) {
+            ctx.save();
+            ctx.translate(node.wx, node.wy);
+            ctx.rotate(-0.32);
+            ctx.strokeStyle = 'rgba(251, 191, 36, 0.55)';
+            ctx.lineWidth = 7 / baseScale;
+            ctx.beginPath();
+            ctx.ellipse(0, 0, node.radius * 1.9, node.radius * 0.45, 0, Math.PI, Math.PI * 2);
+            ctx.stroke();
+            ctx.restore();
+          }
+
+          // Planet atmosphere glow
+          const atmo = ctx.createRadialGradient(node.wx, node.wy, node.radius * 0.78, node.wx, node.wy, node.radius * 1.5);
+          atmo.addColorStop(0, node.atmosphereColor);
+          atmo.addColorStop(1, 'rgba(0,0,0,0)');
+          ctx.fillStyle = atmo;
+          ctx.beginPath();
+          ctx.arc(node.wx, node.wy, node.radius * 1.5, 0, Math.PI * 2);
+          ctx.fill();
+
+          // Shaded 3D sphere
+          const sphereGrad = ctx.createRadialGradient(
+            node.wx - node.radius * 0.35,
+            node.wy - node.radius * 0.35,
+            node.radius * 0.12,
+            node.wx,
+            node.wy,
+            node.radius,
+          );
+          sphereGrad.addColorStop(0, node.highlightColor);
+          sphereGrad.addColorStop(0.58, controller?.color ?? node.planetColor);
+          sphereGrad.addColorStop(1, '#090d14');
+          ctx.fillStyle = sphereGrad;
+          ctx.beginPath();
+          ctx.arc(node.wx, node.wy, node.radius, 0, Math.PI * 2);
+          ctx.fill();
+
+          ctx.strokeStyle = isSelectedWorld ? '#FACC15' : isPlayerWorld ? '#c8a24a' : 'rgba(226, 232, 240, 0.45)';
+          ctx.lineWidth = (isSelectedWorld ? 3.2 : 1.6) / baseScale;
+          ctx.beginPath();
+          ctx.arc(node.wx, node.wy, node.radius, 0, Math.PI * 2);
+          ctx.stroke();
+
+          // Saturn-style ring front half
+          if (node.hasRings) {
+            ctx.save();
+            ctx.translate(node.wx, node.wy);
+            ctx.rotate(-0.32);
+            ctx.strokeStyle = 'rgba(251, 191, 36, 0.78)';
+            ctx.lineWidth = 7 / baseScale;
+            ctx.beginPath();
+            ctx.ellipse(0, 0, node.radius * 1.9, node.radius * 0.45, 0, 0, Math.PI);
+            ctx.stroke();
+            ctx.restore();
+          }
+
+          // Planet Title + Flag + Garrison Counter
+          const pFont = Math.max(8, 12.5 / Math.pow(cam.zoom, 0.65));
+          ctx.font = `800 ${pFont}px "Cinzel", "Plus Jakarta Sans", sans-serif`;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'bottom';
+          const planetTitle = controller?.displayName?.toUpperCase() || loc(node.label, langRef.current);
+          ctx.lineWidth = 3 / baseScale;
+          ctx.strokeStyle = '#04060c';
+          ctx.strokeText(planetTitle, node.wx, node.wy - node.radius - 10 / baseScale);
+          ctx.fillStyle = isPlayerWorld ? '#FEF08A' : '#F8FAFC';
+          ctx.fillText(planetTitle, node.wx, node.wy - node.radius - 10 / baseScale);
+
+          if (controller) {
+            drawRectangularArmyCounter(
+              ctx,
+              node.wx,
+              node.wy + node.radius + 10 / baseScale,
+              controller.flag,
+              formatCounterTroops(Math.max(1000, planetTroops)),
+              isSelectedWorld ? '#FACC15' : isPlayerWorld ? '#c8a24a' : '#64748b',
+              isPlayerWorld ? '#FDE68A' : '#F8FAFC',
+              Math.max(7.5, pFont * 0.78),
+              baseScale,
+            );
+          }
+        }
+
+        ctx.restore();
+        lastAnimDrawEnd = performance.now();
+        lastDrawDuration = lastAnimDrawEnd - frameStartPerf;
+        return;
+      }
+
+      // Compute fast map static fingerprint (invalidated only when camera, overlay, season, language, tier, or province ownership/thermal changes)
+      let staticHash = 17;
+      for (let i = 0; i < provList.length; i++) {
+        const ps = st.provinces[provList[i].id];
+        if (!ps) continue;
+        staticHash = (staticHash * 31 + ps.ownerId.charCodeAt(0) + (ps.ownerId.charCodeAt(1) || 0) * 7 + (overlay === 'thermal' ? Math.round(ps.temperatureC ?? 14) : 0)) | 0;
+      }
+      if (overlay === 'war_intensity') {
+        staticHash = (staticHash * 31 + st.totalDays) | 0;
+      }
+      const staticKey = `${canvas.width}x${canvas.height}|${cam.x.toFixed(2)},${cam.y.toFixed(2)},${cam.zoom.toFixed(4)}|${overlay}|${st.season}|${activeTier}|${langRef.current}|${st.scenarioId}|${staticHash}`;
+
+      if (!staticCacheCanvasRef.current && typeof document !== 'undefined') {
+        staticCacheCanvasRef.current = document.createElement('canvas');
+      }
+      const staticCanvas = staticCacheCanvasRef.current;
+
+      if (staticCanvas && staticCacheKeyRef.current !== staticKey) {
+        if (staticCanvas.width !== canvas.width || staticCanvas.height !== canvas.height) {
+          staticCanvas.width = canvas.width;
+          staticCanvas.height = canvas.height;
+        }
+        const sCtx = staticCanvas.getContext('2d', { alpha: false });
+        if (sCtx) {
+          staticCacheKeyRef.current = staticKey;
+          sCtx.save();
+          sCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+          // 1. Cartographic Deep-Navy Bathymetry Ocean (#070f1d -> #10243d)
+          const oceanGrad = sCtx.createRadialGradient(
+            width * 0.5,
+            height * 0.45,
+            40,
+            width * 0.5,
+            height * 0.5,
+            Math.max(width, height) * 0.78,
+          );
+          oceanGrad.addColorStop(0, overlay === 'thermal' ? '#091426' : '#10243d');
+          oceanGrad.addColorStop(0.68, '#081426');
+          oceanGrad.addColorStop(1, '#050a14');
+          sCtx.fillStyle = oceanGrad;
+          sCtx.fillRect(0, 0, width, height);
+
+          sCtx.translate(width * 0.5, height * 0.5);
+          sCtx.scale(baseScale, baseScale);
+          sCtx.translate(-cam.x, -cam.y);
+
+          // Subtle Bronze Meridian Graticule Grid (Viewport-clamped)
+          sCtx.strokeStyle = 'rgba(200, 162, 74, 0.06)';
+          sCtx.lineWidth = 0.9 / baseScale;
+          sCtx.beginPath();
+          const gxStart = Math.max(0, Math.floor(viewMinX / 200) * 200);
+          const gxEnd = Math.min(WORLD_WIDTH, Math.ceil(viewMaxX / 200) * 200);
+          const gyStart = Math.max(0, Math.floor(viewMinY / 200) * 200);
+          const gyEnd = Math.min(WORLD_HEIGHT, Math.ceil(viewMaxY / 200) * 200);
+          for (let gx = gxStart; gx <= gxEnd; gx += 200) {
+            sCtx.moveTo(gx, gyStart);
+            sCtx.lineTo(gx, gyEnd);
+          }
+          for (let gy = gyStart; gy <= gyEnd; gy += 200) {
+            sCtx.moveTo(gxStart, gy);
+            sCtx.lineTo(gxEnd, gy);
+          }
+          sCtx.stroke();
+
+          if (cachedPaths.antarcticaPath && viewMaxY > WORLD_HEIGHT * 0.78) {
+            sCtx.fillStyle = overlay === 'thermal' ? '#1E3A8A' : '#131d30';
+            sCtx.fill(cachedPaths.antarcticaPath);
+          }
+
+          // 1b. Bathymetric Single-Language Ocean & Major Sea Labels
+          for (const wLbl of projectedWaterLabels) {
+            if (wLbl.kind === 'sea' && cam.zoom < 1.25) continue;
+            if (wLbl.kind === 'ocean' && cam.zoom > 4.2) continue;
+            if (!inView(wLbl.wx, wLbl.wy)) continue;
+            const wFont =
+              wLbl.kind === 'ocean'
+                ? Math.max(5.5, 13.5 / Math.pow(cam.zoom, 0.74))
+                : Math.max(3.0, 7.8 / Math.pow(cam.zoom, 0.78));
+            sCtx.save();
+            sCtx.font =
+              wLbl.kind === 'ocean'
+                ? `italic 700 ${wFont}px "Cinzel", "Plus Jakarta Sans", sans-serif`
+                : `italic 600 ${wFont}px "Plus Jakarta Sans", sans-serif`;
+            sCtx.textAlign = 'center';
+            sCtx.textBaseline = 'middle';
+            sCtx.fillStyle =
+              wLbl.kind === 'ocean' ? 'rgba(148, 197, 232, 0.25)' : 'rgba(186, 230, 253, 0.32)';
+            sCtx.fillText(loc(wLbl.label, langRef.current), wLbl.wx, wLbl.wy);
+            sCtx.restore();
+          }
+
+          // 2. Static Sea Lanes / Naval Corridors
+          if (cam.zoom >= 1.4 || overlay === 'logistics') {
+            sCtx.save();
+            sCtx.setLineDash([6 / baseScale, 6 / baseScale]);
+            sCtx.strokeStyle =
+              overlay === 'logistics' ? 'rgba(56, 189, 248, 0.45)' : 'rgba(56, 189, 248, 0.2)';
+            sCtx.lineWidth = (overlay === 'logistics' ? 1.3 : 0.9) / baseScale;
+            sCtx.beginPath();
+            for (const p of Object.values(st.provinces)) {
+              if (!inView(p.centroid[0], p.centroid[1])) continue;
+              for (const sId of p.seaNeighbors) {
+                if (p.id < sId) {
+                  const target = st.provinces[sId];
+                  if (target && Math.abs(p.centroid[0] - target.centroid[0]) < 950) {
+                    sCtx.moveTo(p.centroid[0], p.centroid[1]);
+                    sCtx.lineTo(target.centroid[0], target.centroid[1]);
+                  }
+                }
+              }
+            }
+            sCtx.stroke();
+            sCtx.restore();
+          }
+
+          // 3. Static Topographic Shaded Relief + Muted Atmospheric Political Fills & Crisp Borders
+          for (let i = 0; i < provList.length; i++) {
+            const geom = provList[i];
+            const bb = cachedPaths.provBBoxes.get(geom.id);
+            if (bb && (bb.maxX < viewMinX || bb.minX > viewMaxX || bb.maxY < viewMinY || bb.minY > viewMaxY)) {
+              continue;
+            }
+            const path = cachedPaths.provPaths.get(geom.id);
+            const provState = st.provinces[geom.id];
+            if (!path || !provState) continue;
+
+            const owner = st.countries[provState.ownerId];
+            const tempC = provState.temperatureC ?? 14;
+            const hasRail = provState.buildings.includes('railway');
+            const hasPort = provState.buildings.includes('port');
+
+            // Physical base undercoat for realistic 3D terrain depth
+            if (overlay === 'political') {
+              sCtx.fillStyle = '#1b2432';
+              sCtx.fill(path);
+            }
+
+            if (overlay === 'thermal') {
+              sCtx.fillStyle = temperatureToHex(tempC);
+              sCtx.globalAlpha = 0.88;
+            } else if (overlay === 'religions') {
+              sCtx.fillStyle = RELIGION_LABELS[provState.religion ?? 'secular']?.color ?? '#64748B';
+              sCtx.globalAlpha = 0.82;
+            } else if (overlay === 'cultures') {
+              sCtx.fillStyle = CULTURE_LABELS[provState.culture ?? 'arctic_research']?.color ?? '#64748B';
+              sCtx.globalAlpha = 0.82;
+            } else if (overlay === 'economy') {
+              const ecoScore = provState.economy + (provState.development ?? 1) * 0.45;
+              sCtx.fillStyle =
+                ecoScore >= 10
+                  ? '#FACC15'
+                  : ecoScore >= 6.5
+                  ? '#22C55E'
+                  : ecoScore >= 4.0
+                  ? '#10B981'
+                  : ecoScore >= 2.2
+                  ? '#0EA5E9'
+                  : '#1E293B';
+              sCtx.globalAlpha = 0.86;
+            } else if (overlay === 'resources') {
+              sCtx.fillStyle = RESOURCE_LABELS[provState.resource ?? 'coal_steel']?.color ?? '#64748B';
+              sCtx.globalAlpha = 0.84;
+            } else if (overlay === 'diplomacy') {
+              const viewer = st.countries[st.playerCountryId];
+              if (!viewer || isSpectator) {
+                sCtx.fillStyle = owner?.color ?? '#64748B';
+              } else if (provState.ownerId === viewer.id) {
+                sCtx.fillStyle = '#c8a24a';
+              } else if (viewer.atWarWith.includes(provState.ownerId)) {
+                sCtx.fillStyle = '#dc2626';
+              } else if (viewer.allies.includes(provState.ownerId)) {
+                sCtx.fillStyle = '#16a34a';
+              } else if (owner?.vassalOf === viewer.id || viewer.vassalOf === provState.ownerId) {
+                sCtx.fillStyle = '#9333ea';
+              } else if (
+                (viewer.nonAggressionWith[provState.ownerId] ?? 0) > 0 ||
+                (viewer.truceWith[provState.ownerId] ?? 0) > 0
+              ) {
+                sCtx.fillStyle = '#0284c7';
+              } else {
+                const rel = viewer.relations?.[provState.ownerId] ?? 0;
+                sCtx.fillStyle = rel >= 25 ? '#166534' : rel <= -25 ? '#7F1D1D' : '#334155';
+              }
+              sCtx.globalAlpha = 0.86;
+            } else if (overlay === 'logistics') {
+              sCtx.fillStyle = hasRail
+                ? '#B45309'
+                : hasPort
+                ? '#0369A1'
+                : provState.ownerId === st.playerCountryId
+                ? '#1E293B'
+                : '#0F172A';
+              sCtx.globalAlpha = 0.9;
+            } else if (overlay === 'war_intensity') {
+              const heat = st.provinceBattleHeat?.[provState.id] ?? 0;
+              const ownerAtWar = Boolean(owner && owner.atWarWith.length > 0);
+              sCtx.fillStyle =
+                heat >= 60
+                  ? '#EF4444'
+                  : heat >= 30
+                  ? '#F97316'
+                  : heat >= 10
+                  ? '#F59E0B'
+                  : ownerAtWar
+                  ? '#7F1D1D'
+                  : '#1E293B';
+              sCtx.globalAlpha = 0.9;
+            } else {
+              // Muted Atmospheric Political Fill blended over physical terrain
+              sCtx.fillStyle = owner?.color ?? '#64748B';
+              sCtx.globalAlpha = 0.74;
+            }
+            sCtx.fill(path);
+            sCtx.globalAlpha = 1;
+
+            if (overlay === 'political') {
+              const biome = getBiomeReliefFill(geom.id, provState.centroid[1], provState.centroid[0]);
+              if (biome) {
+                sCtx.fillStyle = biome.fill;
+                sCtx.fill(path);
+                if (biome.isMountain && cam.zoom >= 1.4) {
+                  // Subtle topographic mountain ridge shading chevron
+                  const [mx, my] = provState.centroid;
+                  const ms = 5 / baseScale;
+                  sCtx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
+                  sCtx.lineWidth = 0.9 / baseScale;
+                  sCtx.beginPath();
+                  sCtx.moveTo(mx - ms, my + ms * 0.5);
+                  sCtx.lineTo(mx, my - ms * 0.6);
+                  sCtx.lineTo(mx + ms, my + ms * 0.5);
+                  sCtx.stroke();
+                }
+              }
+              if (patternObj && activeTier !== 'light' && cam.zoom >= 1.4) {
+                sCtx.fillStyle = patternObj;
+                sCtx.fill(path);
+              }
+            }
+
+            if ((provState.nuclearDevastation ?? 0) > 0) {
+              sCtx.fillStyle = 'rgba(249, 115, 22, 0.24)';
+              sCtx.fill(path);
+            }
+
+            if (activeTier === 'ultra' && overlay !== 'thermal') {
+              if (provState.weather === 'snow') {
+                sCtx.fillStyle = 'rgba(224, 242, 254, 0.14)';
+                sCtx.fill(path);
+              } else if (provState.weather === 'rain') {
+                sCtx.fillStyle = 'rgba(15, 23, 42, 0.14)';
+                sCtx.fill(path);
+              }
+            }
+
+            // Sharp dark internal borders
+            sCtx.strokeStyle = overlay === 'thermal' ? 'rgba(5, 9, 20, 0.72)' : '#090d14';
+            sCtx.lineWidth = Math.max(0.55, 1.25 / Math.sqrt(cam.zoom));
+            sCtx.stroke(path);
+          }
+
+          sCtx.restore();
+        }
+      }
+
+      // Blit cached static terrain + ocean + borders in <0.1ms!
+      if (staticCanvas) {
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.drawImage(staticCanvas, 0, 0);
+      }
+
+      ctx.save();
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.translate(width * 0.5, height * 0.5);
+      ctx.scale(baseScale, baseScale);
+      ctx.translate(-cam.x, -cam.y);
+
+      // 3a. Lightweight Dynamic Province Overlays (Reachable targets, Hover, Selected, Encircled War Fronts)
+      const frontPulse = 0.55 + 0.45 * Math.sin(now * 0.005);
       for (let i = 0; i < provList.length; i++) {
         const geom = provList[i];
         const bb = cachedPaths.provBBoxes.get(geom.id);
-        if (
-          bb &&
-          (bb.maxX < viewMinX || bb.minX > viewMaxX || bb.maxY < viewMinY || bb.minY > viewMaxY)
-        ) {
-          continue; // Viewport culling: skip off-screen provinces!
+        if (bb && (bb.maxX < viewMinX || bb.minX > viewMaxX || bb.maxY < viewMinY || bb.minY > viewMaxY)) {
+          continue;
         }
-
         const path = cachedPaths.provPaths.get(geom.id);
         const provState = st.provinces[geom.id];
         if (!path || !provState) continue;
         visibleProvs.push(provState);
 
         const owner = st.countries[provState.ownerId];
-        const tempC = provState.temperatureC ?? 14;
-        const hasRail = provState.buildings.includes('railway');
-        const hasPort = provState.buildings.includes('port');
-
-        if (overlay === 'thermal') {
-          ctx.fillStyle = temperatureToHex(tempC);
-          ctx.globalAlpha = 0.88;
-        } else if (overlay === 'religions') {
-          ctx.fillStyle = RELIGION_LABELS[provState.religion ?? 'secular']?.color ?? '#64748B';
-          ctx.globalAlpha = 0.86;
-        } else if (overlay === 'cultures') {
-          ctx.fillStyle = CULTURE_LABELS[provState.culture ?? 'arctic_research']?.color ?? '#64748B';
-          ctx.globalAlpha = 0.86;
-        } else if (overlay === 'economy') {
-          const ecoScore = provState.economy + (provState.development ?? 1) * 0.45;
-          ctx.fillStyle =
-            ecoScore >= 10
-              ? '#FACC15'
-              : ecoScore >= 6.5
-              ? '#22C55E'
-              : ecoScore >= 4.0
-              ? '#10B981'
-              : ecoScore >= 2.2
-              ? '#0EA5E9'
-              : '#1E293B';
-          ctx.globalAlpha = 0.88;
-        } else if (overlay === 'resources') {
-          ctx.fillStyle = RESOURCE_LABELS[provState.resource ?? 'coal_steel']?.color ?? '#64748B';
-          ctx.globalAlpha = 0.86;
-        } else if (overlay === 'diplomacy') {
-          const viewer = st.countries[st.playerCountryId];
-          if (!viewer || isSpectator) {
-            ctx.fillStyle = owner?.color ?? '#64748B';
-          } else if (provState.ownerId === viewer.id) {
-            ctx.fillStyle = '#F59E0B';
-          } else if (viewer.atWarWith.includes(provState.ownerId)) {
-            ctx.fillStyle = '#EF4444';
-          } else if (viewer.allies.includes(provState.ownerId)) {
-            ctx.fillStyle = '#10B981';
-          } else if (owner?.vassalOf === viewer.id || viewer.vassalOf === provState.ownerId) {
-            ctx.fillStyle = '#A855F7';
-          } else if (
-            (viewer.nonAggressionWith[provState.ownerId] ?? 0) > 0 ||
-            (viewer.truceWith[provState.ownerId] ?? 0) > 0
-          ) {
-            ctx.fillStyle = '#38BDF8';
-          } else {
-            const rel = viewer.relations?.[provState.ownerId] ?? 0;
-            ctx.fillStyle = rel >= 25 ? '#166534' : rel <= -25 ? '#7F1D1D' : '#334155';
-          }
-          ctx.globalAlpha = 0.88;
-        } else if (overlay === 'logistics') {
-          ctx.fillStyle = hasRail
-            ? '#B45309'
-            : hasPort
-            ? '#0369A1'
-            : provState.ownerId === st.playerCountryId
-            ? '#1E293B'
-            : '#0F172A';
-          ctx.globalAlpha = 0.9;
-        } else {
-          ctx.fillStyle = owner?.color ?? '#64748B';
-          ctx.globalAlpha = 0.87;
-        }
-        ctx.fill(path);
-        ctx.globalAlpha = 1;
-
-        if (overlay === 'political') {
-          if (geom.id.startsWith('010_')) {
-            ctx.fillStyle = 'rgba(224, 242, 254, 0.14)';
-            ctx.fill(path);
-          } else if (i % 2 === 1) {
-            ctx.fillStyle = 'rgba(255, 255, 255, 0.04)';
-            ctx.fill(path);
-          }
-          if (patternObj && activeTier !== 'light' && cam.zoom >= 1.8) {
-            ctx.fillStyle = patternObj;
-            ctx.fill(path);
-          }
-        }
-
-        // Nuclear devastation crater scorched tint
-        if ((provState.nuclearDevastation ?? 0) > 0) {
-          ctx.fillStyle = 'rgba(249, 115, 22, 0.24)';
-          ctx.fill(path);
-        }
-
-        if (activeTier === 'ultra' && overlay !== 'thermal') {
-          if (provState.weather === 'snow') {
-            ctx.fillStyle = 'rgba(224, 242, 254, 0.19)';
-            ctx.fill(path);
-          } else if (provState.weather === 'rain') {
-            ctx.fillStyle = 'rgba(15, 23, 42, 0.16)';
-            ctx.fill(path);
-          } else if (provState.weather === 'fog') {
-            ctx.fillStyle = 'rgba(203, 213, 225, 0.11)';
-            ctx.fill(path);
-          }
-        }
-
         const isReachable = reachableSet.has(geom.id);
         const isReachableHostile = isReachable && provState.ownerId !== st.playerCountryId;
         if (isReachable) {
           ctx.fillStyle = isReachableHostile
             ? marchSrc
               ? 'rgba(239, 68, 68, 0.4)'
-              : 'rgba(239, 68, 68, 0.26)'
+              : 'rgba(239, 68, 68, 0.25)'
             : marchSrc
-            ? 'rgba(16, 185, 129, 0.38)'
-            : 'rgba(16, 185, 129, 0.24)';
+            ? 'rgba(16, 185, 129, 0.36)'
+            : 'rgba(16, 185, 129, 0.22)';
           ctx.fill(path);
+          ctx.strokeStyle = isReachableHostile
+            ? 'rgba(248, 113, 113, 0.92)'
+            : 'rgba(52, 211, 153, 0.92)';
+          ctx.lineWidth = (marchSrc ? 2.1 : 1.55) / baseScale;
+          ctx.stroke(path);
         }
         if (geom.id === hoverId && geom.id !== selId) {
-          ctx.fillStyle = 'rgba(255, 255, 255, 0.16)';
+          ctx.fillStyle = 'rgba(255, 255, 255, 0.14)';
           ctx.fill(path);
         }
         if (geom.id === selId) {
-          ctx.fillStyle = 'rgba(250, 204, 21, 0.28)';
+          ctx.fillStyle = 'rgba(200, 162, 74, 0.26)';
           ctx.fill(path);
         }
 
@@ -789,8 +1326,6 @@ export function WorldMapCanvas({
           }
         }
         const isEncircled = hostileNeighborCount >= 2 || battleProvSet.has(geom.id);
-        const isWarFront = activeTier === 'ultra' && hostileNeighborCount > 0;
-
         if (isEncircled) {
           ctx.save();
           ctx.setLineDash([4.5 / baseScale, 3 / baseScale]);
@@ -799,21 +1334,32 @@ export function WorldMapCanvas({
           ctx.lineWidth = 2.4 / baseScale;
           ctx.stroke(path);
           ctx.restore();
-        } else if (isReachable) {
-          ctx.strokeStyle = isReachableHostile
-            ? 'rgba(248, 113, 113, 0.92)'
-            : 'rgba(52, 211, 153, 0.92)';
-          ctx.lineWidth = (marchSrc ? 2.1 : 1.55) / baseScale;
-          ctx.stroke(path);
-        } else if (isWarFront) {
+        } else if (activeTier === 'ultra' && hostileNeighborCount > 0) {
           ctx.strokeStyle = `rgba(244, 63, 94, ${0.48 + 0.42 * frontPulse})`;
           ctx.lineWidth = 2.0 / baseScale;
           ctx.stroke(path);
-        } else {
-          ctx.strokeStyle = overlay === 'thermal' ? 'rgba(5, 9, 20, 0.72)' : '#050914';
-          ctx.lineWidth = Math.max(0.55, 1.25 / Math.sqrt(cam.zoom));
-          ctx.stroke(path);
         }
+      }
+
+      // 3a. Dynamic Sandbox Nation Polygons (if spawned mid-campaign)
+      for (const provState of Object.values(st.provinces)) {
+        if (!provState.sandboxPolygon || provState.sandboxPolygon.length < 3) continue;
+        if (!inView(provState.centroid[0], provState.centroid[1])) continue;
+        visibleProvs.push(provState);
+        const owner = st.countries[provState.ownerId];
+        ctx.beginPath();
+        provState.sandboxPolygon.forEach(([px, py], idx) => {
+          if (idx === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        });
+        ctx.closePath();
+        ctx.fillStyle = owner?.color ?? '#10B981';
+        ctx.globalAlpha = 0.9;
+        ctx.fill();
+        ctx.globalAlpha = 1;
+        ctx.strokeStyle = provState.id === selId ? '#FACC15' : '#050914';
+        ctx.lineWidth = (provState.id === selId ? 2.4 : 1.3) / baseScale;
+        ctx.stroke();
       }
 
       if (selId) {
@@ -930,8 +1476,8 @@ export function WorldMapCanvas({
             ctx.textAlign = 'center';
             ctx.textBaseline = 'top';
             const lbl = isBlockaded
-              ? `⛔ ${item.strait.name[langRef.current]}`
-              : `⚓ ${item.strait.name[langRef.current]}`;
+              ? `⛔ ${loc(item.strait.name, langRef.current)}`
+              : `⚓ ${loc(item.strait.name, langRef.current)}`;
             ctx.lineWidth = Math.max(0.6, 1.5 / baseScale);
             ctx.strokeStyle = 'rgba(4, 8, 18, 0.95)';
             ctx.strokeText(lbl, item.wx, item.wy + r + 1.5 / baseScale);
@@ -994,11 +1540,19 @@ export function WorldMapCanvas({
               : info.capital?.[1] ?? info.y / info.count;
           if (!inView(cx, cy)) continue;
 
-          const labelText = (country.displayName || country.name[langRef.current]).toUpperCase();
+          ctx.save();
+          const fScale = 4;
+          const bigFont = labelFontSize * fScale;
+          ctx.font = `800 ${bigFont}px "Plus Jakarta Sans", sans-serif`;
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'middle';
+
+          const labelText = (country.displayName || loc(country.name, langRef.current)).toUpperCase();
           const flagW = labelFontSize * 1.42;
           const flagH = labelFontSize * 0.94;
-          const textW = ctx.measureText(labelText).width;
-          const totalW = flagW + 3 / baseScale + textW;
+          const textW = ctx.measureText(labelText).width / fScale;
+          const gapW = 3.6 / baseScale;
+          const totalW = flagW + gapW + textW;
           const startX = cx - totalW * 0.5;
           const labelY = cy;
 
@@ -1008,16 +1562,22 @@ export function WorldMapCanvas({
           const bx2 = startX + totalW + pad;
           const by2 = labelY + flagH * 0.65 + pad;
 
-          if (cId !== st.playerCountryId && overlapsPlaced(bx1, by1, bx2, by2)) continue;
+          if (cId !== st.playerCountryId && overlapsPlaced(bx1, by1, bx2, by2)) {
+            ctx.restore();
+            continue;
+          }
           placedBoxes.push({ x1: bx1, y1: by1, x2: bx2, y2: by2 });
 
           drawCanvasFlag(ctx, country.flag, startX, labelY - flagH * 0.5, flagW, flagH);
 
-          ctx.lineWidth = Math.max(0.9, 2.4 / baseScale);
+          ctx.translate(startX + flagW + gapW, labelY);
+          ctx.scale(1 / fScale, 1 / fScale);
+          ctx.lineWidth = Math.max(0.9, 2.4 / baseScale) * fScale;
           ctx.strokeStyle = 'rgba(5, 9, 20, 0.94)';
-          ctx.strokeText(labelText, startX + flagW + 3 / baseScale, labelY);
+          ctx.strokeText(labelText, 0, 0);
           ctx.fillStyle = cId === st.playerCountryId ? '#FEF08A' : '#FFFFFF';
-          ctx.fillText(labelText, startX + flagW + 3 / baseScale, labelY);
+          ctx.fillText(labelText, 0, 0);
+          ctx.restore();
 
           if (cam.zoom < 2.0 && overlay !== 'thermal') {
             const totalArmy = getExactCountryArmy(st, cId);
@@ -1113,6 +1673,45 @@ export function WorldMapCanvas({
                 ctx.strokeText(capTxt, cx, capY);
                 ctx.fillStyle = '#FEF08A';
                 ctx.fillText(capTxt, cx, capY);
+              }
+            }
+            ctx.restore();
+          } else if (prov.isRegionalCapital) {
+            const sr = Math.max(1.2, 3.3 / baseScale);
+            ctx.save();
+            ctx.fillStyle = '#38BDF8';
+            ctx.strokeStyle = '#050914';
+            ctx.lineWidth = 0.9 / baseScale;
+            ctx.beginPath();
+            for (let k = 0; k < 5; k++) {
+              const outerAngle = (k * 2 * Math.PI) / 5 - Math.PI / 2;
+              const innerAngle = outerAngle + Math.PI / 5;
+              const ox = cx + Math.cos(outerAngle) * sr;
+              const oy = cy - 3.2 / baseScale + Math.sin(outerAngle) * sr;
+              const ix = cx + Math.cos(innerAngle) * (sr * 0.45);
+              const iy = cy - 3.2 / baseScale + Math.sin(innerAngle) * (sr * 0.45);
+              if (k === 0) ctx.moveTo(ox, oy);
+              else ctx.lineTo(ox, oy);
+              ctx.lineTo(ix, iy);
+            }
+            ctx.closePath();
+            ctx.fill();
+            ctx.stroke();
+            if (cam.zoom >= 3.2 && prov.capitalCity) {
+              ctx.font = `700 ${fontSize * 0.82}px "Plus Jakarta Sans", sans-serif`;
+              ctx.textAlign = 'center';
+              ctx.textBaseline = 'middle';
+              const regLbl = `★ ${prov.capitalCity}`;
+              const rw = ctx.measureText(regLbl).width;
+              const rh = fontSize * 0.95;
+              const ry = cy - 8.0 / baseScale;
+              if (prov.id === selId || !overlapsPlaced(cx - rw * 0.5, ry - rh * 0.5, cx + rw * 0.5, ry + rh * 0.5)) {
+                placedBoxes.push({ x1: cx - rw * 0.5, y1: ry - rh * 0.5, x2: cx + rw * 0.5, y2: ry + rh * 0.5 });
+                ctx.lineWidth = Math.max(0.5, 1.5 / baseScale);
+                ctx.strokeStyle = 'rgba(5, 9, 20, 0.94)';
+                ctx.strokeText(regLbl, cx, ry);
+                ctx.fillStyle = '#BAE6FD';
+                ctx.fillText(regLbl, cx, ry);
               }
             }
             ctx.restore();
@@ -1274,7 +1873,7 @@ export function WorldMapCanvas({
         }
       }
 
-      // 6. Real-Time Marching Armies, Armored Rail Trains & Naval Fleets
+      // 6. Real-Time Curved Quadratic Bezier Battle Plans, Rail Trains & Naval Fleets
       const pulse = (now % 1200) / 1200;
       for (const order of st.orders) {
         const from = st.provinces[order.fromProvinceId];
@@ -1287,8 +1886,17 @@ export function WorldMapCanvas({
         const dx = x2 - x1;
         const dy = y2 - y1;
         const len = Math.hypot(dx, dy) || 1;
-        const ux = dx / len;
-        const uy = dy / len;
+        const perpX = -dy / len;
+        const perpY = dx / len;
+        const arcOffset = Math.min(28 / baseScale, len * 0.22);
+        const ctrlX = (x1 + x2) * 0.5 + perpX * arcOffset;
+        const ctrlY = (y1 + y2) * 0.5 + perpY * arcOffset;
+
+        const endDx = x2 - ctrlX;
+        const endDy = y2 - ctrlY;
+        const endLen = Math.hypot(endDx, endDy) || 1;
+        const ux = endDx / endLen;
+        const uy = endDy / endLen;
 
         const color = order.isRail
           ? '#FACC15'
@@ -1304,14 +1912,14 @@ export function WorldMapCanvas({
         ctx.setLineDash(order.isNaval ? [5 / baseScale, 4 / baseScale] : []);
         ctx.beginPath();
         ctx.moveTo(x1, y1);
-        ctx.lineTo(x2, y2);
+        ctx.quadraticCurveTo(ctrlX, ctrlY, x2, y2);
         ctx.stroke();
 
         ctx.strokeStyle = color;
         ctx.lineWidth = 2.4 / baseScale;
         ctx.beginPath();
         ctx.moveTo(x1, y1);
-        ctx.lineTo(x2, y2);
+        ctx.quadraticCurveTo(ctrlX, ctrlY, x2, y2);
         ctx.stroke();
         ctx.setLineDash([]);
 
@@ -1331,16 +1939,18 @@ export function WorldMapCanvas({
         ctx.fill();
 
         const frac = Math.max(0.06, Math.min(0.95, order.progress || pulse * 0.5));
-        const mx = x1 + dx * frac;
-        const my = y1 + dy * frac;
-        const angle = Math.atan2(dy, dx);
+        const invF = 1 - frac;
+        const mx = invF * invF * x1 + 2 * invF * frac * ctrlX + frac * frac * x2;
+        const my = invF * invF * y1 + 2 * invF * frac * ctrlY + frac * frac * y2;
+        const tanX = 2 * invF * (ctrlX - x1) + 2 * frac * (x2 - ctrlX);
+        const tanY = 2 * invF * (ctrlY - y1) + 2 * frac * (y2 - ctrlY);
+        const angle = Math.atan2(tanY, tanX);
         const tokenSz = 7.6 / baseScale;
 
         ctx.save();
         ctx.translate(mx, my);
         ctx.rotate(angle);
         if (order.isRail) {
-          // Armored Train Locomotive Silhouette
           ctx.fillStyle = '#FACC15';
           ctx.strokeStyle = '#050914';
           ctx.lineWidth = 1.1 / baseScale;
@@ -1402,6 +2012,23 @@ export function WorldMapCanvas({
             baseScale,
           );
         }
+        ctx.restore();
+      }
+
+      // 6a. Brush Select Battle Plan Trail
+      if (brushTrailRef.current.length >= 2) {
+        ctx.save();
+        ctx.strokeStyle = '#FACC15';
+        ctx.lineWidth = 3.2 / baseScale;
+        ctx.setLineDash([5 / baseScale, 4 / baseScale]);
+        ctx.beginPath();
+        brushTrailRef.current.forEach((pid, idx) => {
+          const bp = st.provinces[pid];
+          if (!bp) return;
+          if (idx === 0) ctx.moveTo(bp.centroid[0], bp.centroid[1]);
+          else ctx.lineTo(bp.centroid[0], bp.centroid[1]);
+        });
+        ctx.stroke();
         ctx.restore();
       }
 
@@ -1674,7 +2301,7 @@ export function WorldMapCanvas({
             ctx.font = `700 ${pinFont * 0.82}px "Plus Jakarta Sans", sans-serif`;
             ctx.textAlign = 'center';
             ctx.textBaseline = 'top';
-            const cityLabel = item.city.name;
+            const cityLabel = item.city.city;
             ctx.lineWidth = Math.max(0.5, 1.4 / baseScale);
             ctx.strokeStyle = 'rgba(5, 9, 20, 0.96)';
             ctx.strokeText(cityLabel, pinX, pinY + r * 1.15);
@@ -1683,6 +2310,93 @@ export function WorldMapCanvas({
           }
           ctx.restore();
         }
+      }
+
+      // 7c. V8 Animated Supply Convoys, Orbital Meteor / Mega-Bomb Shockwaves & AI Speech Bubbles
+      for (const conv of activeConvoys) {
+        const [fx, fy] = conv.fromCentroid;
+        const [tx, ty] = conv.toCentroid;
+        if (!inView(fx, fy) && !inView(tx, ty)) continue;
+        const age = Math.min(1, (nowMs - conv.createdAt) / 9000);
+        const phase = (now * 0.00055) % 1;
+        const cx = fx + (tx - fx) * phase;
+        const cy = fy + (ty - fy) * phase;
+        ctx.save();
+        ctx.strokeStyle = `rgba(250, 204, 21, ${0.85 * (1 - age * 0.45)})`;
+        ctx.lineWidth = 2.4 / baseScale;
+        ctx.setLineDash([5 / baseScale, 4 / baseScale]);
+        ctx.beginPath();
+        ctx.moveTo(fx, fy);
+        ctx.lineTo(tx, ty);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.fillStyle = '#FACC15';
+        ctx.beginPath();
+        ctx.arc(cx, cy, 4.8 / baseScale, 0, Math.PI * 2);
+        ctx.fill();
+        const cFont = Math.max(3.2, 7.2 / Math.pow(cam.zoom, 0.75));
+        ctx.font = `800 ${cFont}px "JetBrains Mono", monospace`;
+        ctx.textAlign = 'center';
+        ctx.fillStyle = '#FEF08A';
+        ctx.fillText(conv.label, cx, cy - 8 / baseScale);
+        ctx.restore();
+      }
+
+      for (const exp of activeExplosions) {
+        const [ex, ey] = exp.centroid;
+        if (!inView(ex, ey)) continue;
+        const age = Math.min(1, (nowMs - exp.createdAt) / 6500);
+        const alpha = Math.max(0, 1 - age);
+        const isMega = exp.kind === 'mega_bomb';
+        const r = ((isMega ? 30 : 18) + age * (isMega ? 68 : 42)) / baseScale;
+        ctx.save();
+        ctx.fillStyle = isMega
+          ? `rgba(192, 132, 252, ${alpha * 0.34})`
+          : `rgba(249, 115, 22, ${alpha * 0.34})`;
+        ctx.beginPath();
+        ctx.arc(ex, ey, r * 0.65, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = isMega
+          ? `rgba(244, 63, 94, ${alpha * 0.95})`
+          : `rgba(251, 146, 60, ${alpha * 0.95})`;
+        ctx.lineWidth = 3 / baseScale;
+        ctx.beginPath();
+        ctx.arc(ex, ey, r, 0, Math.PI * 2);
+        ctx.stroke();
+        const eFont = Math.max(3.5, 8.2 / Math.pow(cam.zoom, 0.75));
+        ctx.font = `900 ${eFont}px "JetBrains Mono", monospace`;
+        ctx.textAlign = 'center';
+        ctx.fillStyle = `rgba(254, 240, 138, ${alpha})`;
+        ctx.fillText(exp.label, ex, ey - r - 4 / baseScale);
+        ctx.restore();
+      }
+
+      for (const bbl of activeBubbles) {
+        const [bx, by] = bbl.centroid;
+        if (!inView(bx, by)) continue;
+        const age = Math.min(1, (nowMs - bbl.createdAt) / 8500);
+        const alpha = age > 0.8 ? (1 - age) * 5 : 1;
+        const bFont = Math.max(3.0, 7.0 / Math.pow(cam.zoom, 0.76));
+        ctx.save();
+        ctx.globalAlpha = Math.max(0, Math.min(1, alpha));
+        ctx.font = `700 ${bFont}px "Plus Jakarta Sans", sans-serif`;
+        const tw = ctx.measureText(bbl.text).width;
+        const padX = 5 / baseScale;
+        const padY = 3 / baseScale;
+        const boxW = tw + padX * 2;
+        const boxH = bFont * 1.45 + padY * 2;
+        const rx = bx - boxW * 0.5;
+        const ry = by - 22 / baseScale - boxH;
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.94)';
+        ctx.strokeStyle = 'rgba(250, 204, 21, 0.75)';
+        ctx.lineWidth = 1.1 / baseScale;
+        ctx.fillRect(rx, ry, boxW, boxH);
+        ctx.strokeRect(rx, ry, boxW, boxH);
+        ctx.fillStyle = '#FEF08A';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(bbl.text, bx, ry + boxH * 0.52);
+        ctx.restore();
       }
 
       ctx.restore();
@@ -1739,9 +2453,32 @@ export function WorldMapCanvas({
   };
 
   const hitTestProvince = (wx: number, wy: number): string | null => {
+    const stNow = stateRef.current;
+    if (stNow.scenarioId === 'planetary_worlds') {
+      for (const node of SOLAR_PLANET_NODES) {
+        if (Math.hypot(wx - node.wx, wy - node.wy) <= node.radius * 1.35) {
+          const allProvs = Object.values(stNow.provinces);
+          const matchOwned =
+            allProvs.find((p) => p.ownerId === node.blocCountryId && p.isCapital) ??
+            allProvs.find((p) => p.ownerId === node.blocCountryId) ??
+            allProvs.find((p) => p.originalCountryId === node.blocCountryId);
+          if (matchOwned) return matchOwned.id;
+        }
+      }
+      return null;
+    }
+
     const canvas = canvasRef.current;
     const ctx = canvas?.getContext('2d');
     if (!ctx) return null;
+
+    // Check dynamic sandbox provinces first
+    for (const prov of Object.values(stNow.provinces)) {
+      if (!prov.sandboxPolygon || prov.sandboxPolygon.length < 3) continue;
+      if (Math.hypot(wx - prov.centroid[0], wy - prov.centroid[1]) <= 24) {
+        return prov.id;
+      }
+    }
 
     ctx.save();
     ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -1759,6 +2496,24 @@ export function WorldMapCanvas({
   };
 
   const handlePointerDown = (e: React.PointerEvent) => {
+    if (brushModeRef.current && onBrushQueueMove) {
+      const pt = screenToWorld(e.clientX, e.clientY);
+      const hit = pt ? hitTestProvince(pt[0], pt[1]) : null;
+      brushTrailRef.current = hit ? [hit] : [];
+      brushQueuedPairsRef.current.clear();
+      dragRef.current = {
+        active: true,
+        moved: false,
+        startX: e.clientX,
+        startY: e.clientY,
+        camX: camRef.current.x,
+        camY: camRef.current.y,
+      };
+      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+      dirtyRef.current = true;
+      return;
+    }
+
     dragRef.current = {
       active: true,
       moved: false,
@@ -1772,6 +2527,41 @@ export function WorldMapCanvas({
 
   const handlePointerMove = (e: React.PointerEvent) => {
     const drag = dragRef.current;
+    if (drag.active && brushModeRef.current && onBrushQueueMove) {
+      const dx = e.clientX - drag.startX;
+      const dy = e.clientY - drag.startY;
+      if (Math.abs(dx) > 4 || Math.abs(dy) > 4) {
+        drag.moved = true;
+      }
+      const pt = screenToWorld(e.clientX, e.clientY);
+      if (pt) {
+        const hit = hitTestProvince(pt[0], pt[1]);
+        if (hit) {
+          const trail = brushTrailRef.current;
+          const prev = trail[trail.length - 1];
+          if (!prev) {
+            trail.push(hit);
+          } else if (prev !== hit) {
+            const prevProv = stateRef.current.provinces[prev];
+            if (
+              prevProv &&
+              prevProv.ownerId === stateRef.current.playerCountryId &&
+              (prevProv.neighbors.includes(hit) || prevProv.seaNeighbors.includes(hit))
+            ) {
+              const pairKey = `${prev}->${hit}`;
+              if (!brushQueuedPairsRef.current.has(pairKey)) {
+                brushQueuedPairsRef.current.add(pairKey);
+                onBrushQueueMove(prev, hit);
+              }
+            }
+            trail.push(hit);
+          }
+          dirtyRef.current = true;
+        }
+      }
+      return;
+    }
+
     if (drag.active) {
       const dx = e.clientX - drag.startX;
       const dy = e.clientY - drag.startY;
@@ -1817,6 +2607,12 @@ export function WorldMapCanvas({
   const handlePointerUp = (e: React.PointerEvent) => {
     const drag = dragRef.current;
     drag.active = false;
+    if (brushModeRef.current && drag.moved) {
+      brushTrailRef.current = [];
+      dirtyRef.current = true;
+      return;
+    }
+    brushTrailRef.current = [];
     if (!drag.moved) {
       const pt = screenToWorld(e.clientX, e.clientY);
       if (pt) {
@@ -1828,14 +2624,7 @@ export function WorldMapCanvas({
             }
           }
         }
-        if (camRef.current.zoom >= 2.1 && onSelectCity) {
-          for (const cHit of cityHitBoxesRef.current) {
-            if (Math.hypot(pt[0] - cHit.wx, pt[1] - cHit.wy) <= cHit.radius * 1.45) {
-              onSelectCity(cHit.id);
-              return;
-            }
-          }
-        }
+        // Single click ALWAYS selects the province beneath the pointer (city recon opens on double-click)
         const hit = hitTestProvince(pt[0], pt[1]);
         if (hit) {
           onSelectProvince(hit);
@@ -1844,9 +2633,21 @@ export function WorldMapCanvas({
     }
   };
 
+  const handleDoubleClick = (e: React.MouseEvent) => {
+    if (!onSelectCity || camRef.current.zoom < 2.1) return;
+    const pt = screenToWorld(e.clientX, e.clientY);
+    if (!pt) return;
+    for (const cHit of cityHitBoxesRef.current) {
+      if (Math.hypot(pt[0] - cHit.wx, pt[1] - cHit.wy) <= cHit.radius * 1.6) {
+        onSelectCity(cHit.id);
+        return;
+      }
+    }
+  };
+
   const handleWheel = (e: React.WheelEvent) => {
     const factor = e.deltaY < 0 ? 1.18 : 0.85;
-    const nextZoom = Math.max(0.65, Math.min(22, camRef.current.zoom * factor));
+    const nextZoom = Math.max(0.42, Math.min(22, camRef.current.zoom * factor));
     const ptBefore = screenToWorld(e.clientX, e.clientY);
     camRef.current = { ...camRef.current, zoom: nextZoom };
     if (ptBefore && canvasRef.current) {
@@ -1868,17 +2669,26 @@ export function WorldMapCanvas({
   const adjustZoom = (mult: number) => {
     camRef.current = {
       ...camRef.current,
-      zoom: Math.max(0.65, Math.min(22, camRef.current.zoom * mult)),
+      zoom: Math.max(0.42, Math.min(22, camRef.current.zoom * mult)),
     };
     dirtyRef.current = true;
   };
 
   const resetWorldView = () => {
-    camRef.current = { x: WORLD_WIDTH * 0.5, y: WORLD_HEIGHT * 0.45, zoom: 1.0 };
+    camRef.current =
+      state.scenarioId === 'planetary_worlds'
+        ? { x: WORLD_WIDTH * 0.5, y: WORLD_HEIGHT * 0.49, zoom: 1.06 }
+        : { x: WORLD_WIDTH * 0.5, y: WORLD_HEIGHT * 0.45, zoom: 1.0 };
     dirtyRef.current = true;
   };
 
   const centerOnCapital = () => {
+    if (state.scenarioId === 'planetary_worlds') {
+      const node = SOLAR_PLANET_NODES.find((n) => n.blocCountryId === state.playerCountryId) ?? SOLAR_PLANET_NODES[0];
+      camRef.current = { x: node.wx, y: node.wy, zoom: 2.0 };
+      dirtyRef.current = true;
+      return;
+    }
     const cap =
       Object.values(state.provinces).find((p) => p.ownerId === state.playerCountryId && p.isCapital) ??
       Object.values(state.provinces).find((p) => p.ownerId === state.playerCountryId) ??
@@ -1890,13 +2700,14 @@ export function WorldMapCanvas({
   };
 
   return (
-    <div ref={containerRef} className="relative w-full h-full overflow-hidden bg-[#03060E] select-none">
+    <div ref={containerRef} className="relative w-full h-full overflow-hidden bg-[#0b0e14] select-none">
       <canvas
         ref={canvasRef}
         data-testid="world-map-canvas"
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
+        onDoubleClick={handleDoubleClick}
         onWheel={handleWheel}
         className="block w-full h-full cursor-grab active:cursor-grabbing touch-none"
       />
@@ -1939,6 +2750,22 @@ export function WorldMapCanvas({
         >
           <Maximize2 size={14} />
         </button>
+        {onToggleBrushSelect && state.gameMode === 'player' && (
+          <button
+            type="button"
+            data-testid="brush-select-btn"
+            onClick={onToggleBrushSelect}
+            aria-label="Brush Select Route Planning"
+            title="Brush Select Route Planning (Drag across borders)"
+            className={`h-8 w-8 flex items-center justify-center rounded-lg border cursor-pointer transition-colors ${
+              brushSelectMode
+                ? 'border-amber-400 bg-amber-400 text-slate-950 shadow-[0_0_12px_rgba(250,204,21,0.5)]'
+                : 'aoh-hud-panel text-amber-300 hover:border-amber-400'
+            }`}
+          >
+            <Brush size={14} />
+          </button>
+        )}
       </div>
     </div>
   );

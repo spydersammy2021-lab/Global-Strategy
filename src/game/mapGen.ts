@@ -1,11 +1,12 @@
 import { geoNaturalEarth1, geoPath, type GeoPermissibleObjects } from 'd3-geo';
 import * as topojson from 'topojson-client';
-import worldAtlas from 'world-atlas/countries-110m.json';
+import worldAtlas from 'world-atlas/countries-50m.json';
 import { getCountryMeta, SEA_LANE_PAIRS } from '../data/countries';
 import type { CountryMeta, ProvinceGeometry } from './types';
 
 export const WORLD_WIDTH = 2400;
 export const WORLD_HEIGHT = 1200;
+export const URAL_LON = 60;
 
 type Point = [number, number];
 
@@ -205,12 +206,42 @@ function pointToSegmentDistSq(p: Point, a: Point, b: Point): number {
   return px * px + py * py;
 }
 
+function ringBbox(ring: Point[]): { minX: number; maxX: number; minY: number; maxY: number } {
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (const [x, y] of ring) {
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+    if (y < minY) minY = y;
+    if (y > maxY) maxY = y;
+  }
+  return { minX, maxX, minY, maxY };
+}
+
 function ringsTouch(ringsA: Point[][], ringsB: Point[][], thresholdSq: number): boolean {
+  const pad = Math.sqrt(thresholdSq);
   for (const rA of ringsA) {
+    const bA = ringBbox(rA);
+    const stepA = rA.length > 180 ? 2 : 1;
     for (const rB of ringsB) {
-      for (let i = 0; i < rA.length; i++) {
+      const bB = ringBbox(rB);
+      if (
+        bA.maxX + pad < bB.minX ||
+        bB.maxX + pad < bA.minX ||
+        bA.maxY + pad < bB.minY ||
+        bB.maxY + pad < bA.minY
+      ) {
+        continue;
+      }
+      const stepB = rB.length > 180 ? 2 : 1;
+      for (let i = 0; i < rA.length; i += stepA) {
         const p = rA[i];
-        for (let j = 0; j < rB.length; j++) {
+        if (p[0] + pad < bB.minX || p[0] - pad > bB.maxX || p[1] + pad < bB.minY || p[1] - pad > bB.maxY) {
+          continue;
+        }
+        for (let j = 0; j < rB.length; j += stepB) {
           const b1 = rB[j];
           const b2 = rB[(j + 1) % rB.length];
           if (pointToSegmentDistSq(p, b1, b2) <= thresholdSq) {
@@ -240,6 +271,10 @@ export function projectLonLat(lon: number, lat: number): [number, number] | null
   if (!cachedProjection) return null;
   const pt = cachedProjection([lon, lat]);
   return pt ? [pt[0], pt[1]] : null;
+}
+
+export function getUralProjectX(): number {
+  return projectLonLat(URAL_LON, 56)?.[0] ?? 1530;
 }
 
 export function buildWorldMapData(): WorldMapData {
@@ -290,7 +325,7 @@ export function buildWorldMapData(): WorldMapData {
       featureOrGeom as GeoPermissibleObjects,
     );
     if (current.length >= 3) rings.push(current);
-    return rings.filter((r) => polygonArea(r) > 0.05);
+    return rings.filter((r) => polygonArea(r) > 0.02);
   };
 
   const antarcticaFeature = geo.features.find((f) => String(f.id ?? '') === '010');
@@ -413,6 +448,82 @@ export function buildWorldMapData(): WorldMapData {
       }
     }
 
+    // Special geographic Ural Mountain (60°E) split for Russia ('643')
+    if (rawId === '643') {
+      const uralX = projection([URAL_LON, 56])?.[0] ?? 1530;
+      const uralWestSeed: Point = [uralX - 200, 320];
+      const uralEastSeed: Point = [uralX + 200, 320];
+      const rusSpecs = [
+        { name: 'Moskwa', capitalCity: 'Moscow', lon: 37.62, lat: 55.75, side: 'west' as const },
+        { name: 'Petersburg', lon: 30.33, lat: 59.93, side: 'west' as const },
+        { name: 'Wołga', lon: 48.4, lat: 53.2, side: 'west' as const },
+        { name: 'Ural', lon: 65.0, lat: 57.5, side: 'east' as const },
+        { name: 'Syberia', lon: 92.0, lat: 60.0, side: 'east' as const },
+        { name: 'Daleki Wschód', lon: 128.0, lat: 58.0, side: 'east' as const },
+      ];
+      const rusSeeds: Point[] = rusSpecs.map((s) => {
+        const pt = projection([s.lon, s.lat]);
+        return pt ? [pt[0], pt[1]] : [uralX, 320];
+      });
+      const rusCells: Array<{ idx: number; rings: Point[][]; area: number; centroid: Point }> = [];
+      for (let sIdx = 0; sIdx < rusSpecs.length; sIdx++) {
+        const spec = rusSpecs[sIdx];
+        const seedA = rusSeeds[sIdx];
+        const clippedRings: Point[][] = [];
+        for (const ring of validRings) {
+          let current = clipRingByBisector(
+            ring,
+            spec.side === 'west' ? uralWestSeed : uralEastSeed,
+            spec.side === 'west' ? uralEastSeed : uralWestSeed,
+          );
+          if (current.length < 3) continue;
+          for (let j = 0; j < rusSpecs.length; j++) {
+            if (j === sIdx || rusSpecs[j].side !== spec.side) continue;
+            current = clipRingByBisector(current, seedA, rusSeeds[j]);
+            if (current.length < 3) break;
+          }
+          if (current.length >= 3 && polygonArea(current) > 1.2) {
+            clippedRings.push(current);
+          }
+        }
+        if (clippedRings.length > 0) {
+          const area = clippedRings.reduce((acc, r) => acc + polygonArea(r), 0);
+          let mainR = clippedRings[0];
+          let maxRA = 0;
+          for (const r of clippedRings) {
+            const a = polygonArea(r);
+            if (a > maxRA) {
+              maxRA = a;
+              mainR = r;
+            }
+          }
+          rusCells.push({
+            idx: sIdx,
+            rings: clippedRings,
+            area,
+            centroid: ringCentroid(mainR),
+          });
+        }
+      }
+      if (rusCells.length === rusSpecs.length) {
+        const sumArea = rusCells.reduce((acc, cr) => acc + cr.area, 0) || 1;
+        for (const cr of rusCells) {
+          const spec = rusSpecs[cr.idx];
+          provinces.push({
+            id: `643_p${cr.idx}`,
+            countryOrigId: '643',
+            name: spec.name,
+            capitalCity: spec.capitalCity,
+            rings: cr.rings,
+            centroid: cr.centroid,
+            areaShare: cr.area / sumArea,
+            isCoastal: true,
+          });
+        }
+        continue;
+      }
+    }
+
     const desiredCount =
       meta.provinceNames?.length ?? (meta.areaKm2 > 600000 ? 3 : meta.areaKm2 > 220000 ? 2 : 1);
 
@@ -494,9 +605,7 @@ export function buildWorldMapData(): WorldMapData {
       } else {
         cellResults.sort((a, b) => {
           if (rawId === '643') {
-            const aWest = a.centroid[0] < 1420 && a.area > 800 ? 1 : 0;
-            const bWest = b.centroid[0] < 1420 && b.area > 800 ? 1 : 0;
-            if (aWest !== bWest) return bWest - aWest;
+            return a.centroid[0] - b.centroid[0];
           }
           if (rawId === '208') {
             return b.centroid[0] - a.centroid[0]; // Zelandia (Kopenhaga) east, Jutlandia west
@@ -573,17 +682,27 @@ export function buildWorldMapData(): WorldMapData {
     }
   }
 
-  // --- VERSION 4.0: High-visibility Arctic & Strategic Island Sectors (Svalbard, Faroe Islands, Singapore) ---
+  // --- VERSION 6.0: High-visibility Arctic, Island & European Micro-States ---
   const specialIslands = [
     { id: '744', name: 'Svalbard', cap: 'Longyearbyen', lon: 18.0, lat: 78.2, radiusPx: 14 },
     { id: '234', name: 'Faroe Islands', cap: 'Tórshavn', lon: -6.9, lat: 62.0, radiusPx: 7 },
-    { id: '702', name: 'Singapore', cap: 'Singapore', lon: 103.82, lat: 1.35, radiusPx: 7 },
+    { id: '702', name: 'Singapore', cap: 'Singapore', lon: 103.82, lat: 1.35, radiusPx: 6.5 },
+    { id: '492', name: 'Monaco', cap: 'Monaco', lon: 7.42, lat: 43.73, radiusPx: 5 },
+    { id: '020', name: 'Andorra', cap: 'Andorra la Vella', lon: 1.52, lat: 42.51, radiusPx: 5 },
+    { id: '336', name: 'Vatican City', cap: 'Vatican City', lon: 12.45, lat: 41.9, radiusPx: 4.5 },
+    { id: '674', name: 'San Marino', cap: 'San Marino', lon: 12.46, lat: 43.94, radiusPx: 5 },
+    { id: '438', name: 'Liechtenstein', cap: 'Vaduz', lon: 9.52, lat: 47.14, radiusPx: 5 },
+    { id: '470', name: 'Malta', cap: 'Valletta', lon: 14.51, lat: 35.89, radiusPx: 5.5 },
+    { id: '048', name: 'Bahrain', cap: 'Manama', lon: 50.55, lat: 26.07, radiusPx: 5.5 },
+    { id: '462', name: 'Maldives', cap: 'Malé', lon: 73.22, lat: 3.2, radiusPx: 6 },
+    { id: '690', name: 'Seychelles', cap: 'Victoria', lon: 55.45, lat: -4.62, radiusPx: 5.5 },
   ];
+  const createdProvinceCountryIds = new Set(provinces.map((p) => p.countryOrigId));
   for (const isl of specialIslands) {
-    if (countryMetas[isl.id]) continue;
+    if (createdProvinceCountryIds.has(isl.id)) continue;
     const pt = projection([isl.lon, isl.lat]);
     if (!pt) continue;
-    countryMetas[isl.id] = getCountryMeta(isl.id, isl.name);
+    countryMetas[isl.id] = countryMetas[isl.id] ?? getCountryMeta(isl.id, isl.name);
     const [cx, cy] = pt;
     const r = isl.radiusPx;
     const hexRing: Point[] = [

@@ -55,6 +55,12 @@ export const AUTHENTIC_FLAGS: Record<string, FlagPattern> = {
   '268': { layout: 'cross', colors: ['#FFFFFF', '#FF0000'], emblemKind: 'greek_cross' }, // Georgia
   '051': { layout: 'tricolor_h', colors: ['#D90012', '#0033A0', '#F2A800'] }, // Armenia
   '031': { layout: 'tricolor_h', colors: ['#00B5E2', '#EF3340', '#509E2F'], emblemKind: 'crescent_star' }, // Azerbaijan
+  '492': { layout: 'bicolor_h', colors: ['#CE1126', '#FFFFFF'] }, // Monaco
+  '020': { layout: 'tricolor_v', colors: ['#0018A8', '#FEDF00', '#D52B1E'], emblemKind: 'spain_crest' }, // Andorra
+  '336': { layout: 'bicolor_v', colors: ['#FFE000', '#FFFFFF'], emblemKind: 'eagle_crown' }, // Vatican City
+  '674': { layout: 'bicolor_h', colors: ['#FFFFFF', '#5EB6E4'], emblemKind: 'eagle_crown' }, // San Marino
+  '438': { layout: 'bicolor_h', colors: ['#002B7F', '#CE1126'], emblemKind: 'eagle_crown' }, // Liechtenstein
+  '470': { layout: 'bicolor_v', colors: ['#FFFFFF', '#CF142B'], emblemKind: 'greek_cross' }, // Malta
 
   // --- NORTH & CENTRAL AMERICA & CARIBBEAN ---
   '840': { layout: 'stripes', colors: ['#B22234', '#FFFFFF', '#3C3B6E'], emblemKind: 'usa_stars' }, // USA
@@ -110,6 +116,9 @@ export const AUTHENTIC_FLAGS: Record<string, FlagPattern> = {
   '784': { layout: 'tricolor_h', colors: ['#00732F', '#FFFFFF', '#000000'], emblemKind: 'czech_wedge' }, // UAE
   '634': { layout: 'bicolor_v', colors: ['#FFFFFF', '#8D1B3D'] }, // Qatar
   '414': { layout: 'tricolor_h', colors: ['#007A3D', '#FFFFFF', '#CE1126'] }, // Kuwait
+  '048': { layout: 'bicolor_v', colors: ['#FFFFFF', '#CE1126'] }, // Bahrain
+  '462': { layout: 'solid', colors: ['#D21034', '#007E3A', '#FFFFFF'], emblemKind: 'crescent_star' }, // Maldives
+  '690': { layout: 'diagonal', colors: ['#003F87', '#FCD856', '#D62828'] }, // Seychelles
 
   // --- ASIA ---
   '156': { layout: 'solid', colors: ['#DE2910', '#FFDE00'], emblemKind: 'star_canton' }, // China

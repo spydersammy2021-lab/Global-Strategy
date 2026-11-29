@@ -1,4 +1,5 @@
 import { TECH_TREE_NODES, canUnlockTechNode } from '../data/techTree';
+import { loc } from '../i18n/translations';
 import {
   AI_AGGRESSIVENESS_CONFIG,
   SCENARIOS,
@@ -14,6 +15,7 @@ import {
   splitUnitsByRatio,
   subtractUnits,
 } from './combat';
+import { createUniqueId } from './id';
 import type {
   ArmyOrder,
   ChronicleEntry,
@@ -26,6 +28,22 @@ import type {
 function seededRand(seed: number): number {
   const x = Math.sin(seed * 12.9898 + 78.233) * 43758.5453;
   return x - Math.floor(x);
+}
+
+export function areCountriesBorderingOrAdjacent(
+  state: GameState,
+  countryAId: string,
+  countryBId: string,
+): boolean {
+  if (countryAId === countryBId) return false;
+  for (const prov of Object.values(state.provinces)) {
+    if (prov.ownerId !== countryAId) continue;
+    for (const nId of [...prov.neighbors, ...prov.seaNeighbors]) {
+      const np = state.provinces[nId];
+      if (np && np.ownerId === countryBId) return true;
+    }
+  }
+  return false;
 }
 
 // Honest, zero-cheat AI: recruits strictly from real treasury & manpower,
@@ -74,7 +92,7 @@ export function generateAiOrdersAndActions(
     const ownedProvs = provsByCountry[country.id];
     if (!ownedProvs || ownedProvs.length === 0) continue;
 
-    const countryLabel = country.displayName || country.name[lang];
+    const countryLabel = country.displayName || loc(country.name, lang);
 
     // 0. Honest AI Tech Tree research using real researchPoints
     const techUnlocksPerCycle = isCoalitionTier ? 2 : 1;
@@ -214,7 +232,7 @@ export function generateAiOrdersAndActions(
           };
           state.graffitiVisuals = [
             {
-              id: `graf_ai_${state.totalDays}_${country.id}_${targetCap.id}`,
+              id: createUniqueId(`graf_ai_${country.id}`),
               provinceId: targetCap.id,
               cityName: targetCap.name,
               attackerId: country.id,
@@ -226,7 +244,7 @@ export function generateAiOrdersAndActions(
           ].slice(0, 12);
           state.mapPulses = [
             {
-              id: `pulse_graf_ai_${now}_${country.id}`,
+              id: createUniqueId(`pulse_graf_ai_${country.id}`),
               kind: 'graffiti' as const,
               centroid: targetCap.centroid,
               color: '#F43F5E',
@@ -236,7 +254,7 @@ export function generateAiOrdersAndActions(
             ...(state.mapPulses ?? []),
           ].slice(0, 14);
           chronicleEntries.push({
-            id: `chr_graf_ai_${state.totalDays}_${country.id}`,
+            id: createUniqueId(`chr_graf_ai_${country.id}`),
             turn: state.turn,
             day: state.day,
             year: state.year,
@@ -248,7 +266,7 @@ export function generateAiOrdersAndActions(
           });
           if (rivalId === state.playerCountryId) {
             state.notifications.unshift({
-              id: `notif_graf_ai_${now}`,
+              id: createUniqueId('notif_graf_ai'),
               type: 'alert',
               title: lang === 'pl' ? 'Wandalizm Graffiti w Stolicy!' : 'Graffiti Vandalism Alert!',
               message: `${countryLabel} tagged ${targetCap.name}: "${slogan}"`,
@@ -261,18 +279,24 @@ export function generateAiOrdersAndActions(
 
     // 3. AI War & Allied Counter-attack Maneuvers
     if (isAtWar) {
-      // Allied coordinated counter-attack check in hardcore geopolitics
+      // Allied coordinated counter-attack check in hardcore geopolitics (Strict Alliance Peace Lock)
       if (hardcore && country.allies.length > 0) {
         for (const allyId of country.allies) {
           const ally = state.countries[allyId];
           if (!ally || ally.eliminated) continue;
           for (const allyEnemy of ally.atWarWith) {
+            const enemyObj = state.countries[allyEnemy];
             if (
               allyEnemy !== country.id &&
+              enemyObj &&
+              !enemyObj.eliminated &&
               !country.atWarWith.includes(allyEnemy) &&
               !country.allies.includes(allyEnemy) &&
+              !enemyObj.allies.includes(country.id) &&
               !country.nonAggressionWith[allyEnemy] &&
-              !country.truceWith[allyEnemy]
+              !enemyObj.nonAggressionWith[country.id] &&
+              !country.truceWith[allyEnemy] &&
+              !enemyObj.truceWith[country.id]
             ) {
               if (allyEnemy === state.playerCountryId && state.peacefulStartEnabled && !isSpectator) {
                 if (!pendingWarPrompt) {
@@ -291,11 +315,8 @@ export function generateAiOrdersAndActions(
                   };
                 }
               } else {
-                const enemyObj = state.countries[allyEnemy];
-                if (enemyObj && !enemyObj.eliminated) {
-                  country.atWarWith.push(allyEnemy);
-                  if (!enemyObj.atWarWith.includes(country.id)) enemyObj.atWarWith.push(country.id);
-                }
+                country.atWarWith.push(allyEnemy);
+                if (!enemyObj.atWarWith.includes(country.id)) enemyObj.atWarWith.push(country.id);
               }
             }
           }
@@ -313,6 +334,8 @@ export function generateAiOrdersAndActions(
             (np) =>
               np &&
               country.atWarWith.includes(np.ownerId) &&
+              !country.allies.includes(np.ownerId) &&
+              !state.countries[np.ownerId]?.allies.includes(country.id) &&
               !country.nonAggressionWith[np.ownerId] &&
               country.vassalOf !== np.ownerId,
           );
@@ -390,7 +413,7 @@ export function generateAiOrdersAndActions(
             enemy.atWarWith = enemy.atWarWith.filter((id) => id !== country.id);
             country.truceWith[enemyId] = 4;
             enemy.truceWith[country.id] = 4;
-            const enemyLabel = enemy.displayName || enemy.name[lang];
+            const enemyLabel = enemy.displayName || loc(enemy.name, lang);
             chronicleEntries.push({
               id: `chr_peace_${state.totalDays}_${country.id}_${enemyId}`,
               turn: state.turn,
@@ -437,9 +460,13 @@ export function generateAiOrdersAndActions(
               if (ownerObj.isPlayer && !allowAttackPlayer) return false;
               return (
                 !country.allies.includes(np.ownerId) &&
+                !ownerObj.allies.includes(country.id) &&
                 !country.nonAggressionWith[np.ownerId] &&
+                !ownerObj.nonAggressionWith[country.id] &&
                 !country.truceWith[np.ownerId] &&
+                !ownerObj.truceWith[country.id] &&
                 country.vassalOf !== np.ownerId &&
+                ownerObj.vassalOf !== country.id &&
                 (summaries[np.ownerId]?.totalArmy ?? 0) <
                   myStrength * (isSpectator ? 0.85 : 0.6 * aggrCfg.attackRatioMult)
               );
@@ -471,7 +498,7 @@ export function generateAiOrdersAndActions(
                 targetCountry.atWarWith.push(country.id);
                 country.relations = { ...country.relations, [targetCountry.id]: -100 };
                 targetCountry.relations = { ...targetCountry.relations, [country.id]: -100 };
-                const targetLabel = targetCountry.displayName || targetCountry.name[lang];
+                const targetLabel = targetCountry.displayName || loc(targetCountry.name, lang);
                 chronicleEntries.push({
                   id: `chr_war_${state.totalDays}_${country.id}_${targetCountry.id}`,
                   turn: state.turn,
@@ -509,7 +536,7 @@ export function generateAiOrdersAndActions(
             if (partner && !partner.eliminated && partner.allies.length < 3) {
               country.allies.push(partner.id);
               partner.allies.push(country.id);
-              const partnerLabel = partner.displayName || partner.name[lang];
+              const partnerLabel = partner.displayName || loc(partner.name, lang);
               chronicleEntries.push({
                 id: `chr_ally_${state.totalDays}_${country.id}_${partner.id}`,
                 turn: state.turn,
@@ -530,6 +557,7 @@ export function generateAiOrdersAndActions(
   }
 
   // 4. Hardcore Coalition AI (EXTREME / EXTREME+ / IMPOSSIBLE / EXTREME ULTRA IMPOSSIBLE)
+  // Border & Proximity War Rule + Strict Alliance Peace Lock
   if (isCoalitionTier && state.totalDays >= 10) {
     const player = state.countries[state.playerCountryId];
     if (player && !player.eliminated) {
@@ -539,9 +567,13 @@ export function generateAiOrdersAndActions(
           !c.eliminated &&
           (provsByCountry[c.id]?.length ?? 0) > 0 &&
           !c.allies.includes(player.id) &&
+          !player.allies.includes(c.id) &&
           !c.nonAggressionWith[player.id] &&
+          !player.nonAggressionWith[c.id] &&
           !c.truceWith[player.id] &&
+          !player.truceWith[c.id] &&
           c.vassalOf !== player.id &&
+          (aggrCfg.id === 'hyper' || areCountriesBorderingOrAdjacent(state, c.id, player.id)) &&
           (summaries[c.id]?.totalArmy ?? 0) >= 26000,
       );
 
@@ -561,12 +593,12 @@ export function generateAiOrdersAndActions(
             pendingWarPrompt = {
               id: `wp_coal_${state.totalDays}_${lead.id}`,
               attackerId: lead.id,
-              attackerName: lead.displayName || lead.name[lang],
+              attackerName: lead.displayName || loc(lead.name, lang),
               totalAttackerArmy: unengagedCoalition.reduce(
                 (s, c) => s + (summaries[c.id]?.totalArmy ?? 0),
                 0,
               ),
-              coalitionAllies: unengagedCoalition.slice(1).map((c) => c.displayName || c.name[lang]),
+              coalitionAllies: unengagedCoalition.slice(1).map((c) => c.displayName || loc(c.name, lang)),
               vetoDpCost: 2,
               vetoAllowed: state.difficulty !== 'extreme_ultra_impossible',
               reason:
@@ -584,7 +616,7 @@ export function generateAiOrdersAndActions(
               }
               aiNation.relations = { ...aiNation.relations, [player.id]: -100 };
               player.relations = { ...player.relations, [aiNation.id]: -100 };
-              const aiLabel = aiNation.displayName || aiNation.name[lang];
+              const aiLabel = aiNation.displayName || loc(aiNation.name, lang);
               chronicleEntries.push({
                 id: `chr_coal_${state.totalDays}_${aiNation.id}`,
                 turn: state.turn,
@@ -598,7 +630,7 @@ export function generateAiOrdersAndActions(
               });
             }
             for (const partner of coalitionCore) {
-              if (partner.id === aiNation.id) continue;
+              if (partner.id === aiNation.id || aiNation.atWarWith.includes(partner.id)) continue;
               if (!aiNation.allies.includes(partner.id)) aiNation.allies.push(partner.id);
               if (!partner.allies.includes(aiNation.id)) partner.allies.push(aiNation.id);
             }
@@ -751,7 +783,7 @@ export function runAutoPilotCommand(
       recruitTarget.units[primaryUnit.id] = (recruitTarget.units[primaryUnit.id] ?? 0) + recruitCount;
       didRecruit = true;
       nextPulses.unshift({
-        id: `pulse_ap_rec_${now}`,
+        id: createUniqueId('pulse_ap_rec'),
         kind: 'recruit',
         centroid: recruitTarget.centroid,
         color: '#22C55E',
@@ -787,7 +819,7 @@ export function runAutoPilotCommand(
         nextLastAirlift = now;
         nextUpcomingAirlift = now + 5000;
         nextAirlifts.unshift({
-          id: `airlift_${now}`,
+          id: createUniqueId('airlift'),
           countryId: myCountry.id,
           fromProvinceId: src.id,
           toProvinceId: dest.id,
@@ -797,7 +829,7 @@ export function runAutoPilotCommand(
           createdAt: now,
         });
         nextPulses.unshift({
-          id: `pulse_air_${now}`,
+          id: createUniqueId('pulse_air'),
           kind: 'airlift',
           centroid: dest.centroid,
           color: '#38BDF8',
@@ -810,14 +842,14 @@ export function runAutoPilotCommand(
             : `Smart Auto-Pilot Airlift: Deployed ${count.toLocaleString('en-US')} troops from ${src.name} to ${dest.name}!`;
         summaryAction = msg;
         nextNotifications.unshift({
-          id: `notif_air_${now}`,
+          id: createUniqueId('notif_air'),
           type: 'info',
           title: lang === 'pl' ? 'Szybki Desant Smart Auto-Pilota' : 'Smart Auto-Pilot Rapid Airlift',
           message: msg,
           createdAt: now,
         });
         nextChronicle.unshift({
-          id: `chr_air_${prevState.totalDays}_${now}`,
+          id: createUniqueId(`chr_air_${prevState.totalDays}`),
           turn: prevState.turn,
           day: prevState.day,
           year: prevState.year,
@@ -861,7 +893,7 @@ export function runAutoPilotCommand(
           myCountry.movementPoints -= 1;
           launched += 1;
           nextOrders.push({
-            id: `ap_ord_${prevState.totalDays}_${now}_${launched}`,
+            id: createUniqueId(`ap_ord_${prevState.totalDays}_${launched}`),
             countryId: myCountry.id,
             fromProvinceId: fp.id,
             toProvinceId: weakEnemy.id,

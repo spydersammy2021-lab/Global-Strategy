@@ -6,7 +6,9 @@ import {
   computeArmyPower,
   computeCountrySummaries,
   computeDetailedBudget,
+  computeMultiLineBreakdown,
   getExactCountryArmy,
+  getNationalLawBonuses,
   getTopCountries,
   getTotalUnits,
 } from './combat';
@@ -22,6 +24,7 @@ import {
   constructBuilding,
   continueEternalEmpire,
   createNewGame,
+  declareWarOnAll,
   deploySpy,
   designCustomUnit,
   developProvince,
@@ -29,6 +32,7 @@ import {
   executeTurn,
   fundSpaceOceanColony,
   grantCommanderXp,
+  holdMilitaryParade,
   issueArmyOrder,
   launchSpySatellite,
   launchStrategicStrike,
@@ -47,10 +51,13 @@ import {
   resolveWarPrompt,
   resurrectAncientFaith,
   sendMissionaries,
+  setNationalLaw,
   setTaxRate,
   setVassalTribute,
+  syncActiveMods,
   takeBankLoan,
   toggleAutoPilot,
+  toggleNatoArticle5,
   togglePeacefulStart,
   toggleStraitBlockade,
   tradeMarketResource,
@@ -58,6 +65,7 @@ import {
   unlockLegacyPerk,
   updateBudgetSliders,
   voteWorldCouncil,
+  withdrawFromNpt,
 } from './engine';
 import { AI_AGGRESSIVENESS_CONFIG, getDifficultyConfig } from '../data/scenarios';
 import { runAutoPilotCommand } from './ai';
@@ -68,8 +76,17 @@ import {
   latLngToEsriTile,
 } from '../data/cities';
 import { buildWorldMapData, projectLonLat } from './mapGen';
+import {
+  BUILTIN_WORKSHOP_MODS,
+  getActiveModBonuses,
+  moderateCommunityMod,
+  submitCustomModForApproval,
+  toggleApprovedMod,
+} from './mods';
 import { getFpsCapIntervalMs, resolveEffectiveTier } from './performance';
 import { getExtremeClimateAttrition, temperatureToHex } from './weather';
+import { loc } from '../i18n/translations';
+import type { Language } from './types';
 
 test('World map contains all 18 mandatory countries as clickable provinces', () => {
   const map = buildWorldMapData();
@@ -217,7 +234,9 @@ test('Weather modifiers give +25% defense & extra march cost in snow, and -15% a
   const rainTanks = computeArmyPower({ tanks: 10000 }, '2026', 'attack', 0, { weather: 'rain' });
   assert.ok(Math.abs(rainTanks / sunnyTanks - 0.85) < 0.01);
 
-  let state = createNewGame('2026', '616', 'normal', 'pl');
+  let state = createNewGame('2026', '616', 'normal', 'pl', 'player', undefined, {
+    openingWarTargetId: '440',
+  });
   const polBorder = Object.values(state.provinces).find(
     (p) => p.ownerId === '616' && p.neighbors.some((nId) => state.provinces[nId]?.ownerId === '440'),
   )!;
@@ -230,7 +249,9 @@ test('Weather modifiers give +25% defense & extra march cost in snow, and -15% a
 });
 
 test('Poland can decisively conquer weaker Lithuania and compute accurate win chance', () => {
-  let state = createNewGame('2026', '616', 'normal', 'pl');
+  let state = createNewGame('2026', '616', 'normal', 'pl', 'player', undefined, {
+    openingWarTargetId: '440',
+  });
   const polBorder = Object.values(state.provinces).find(
     (p) => p.ownerId === '616' && p.neighbors.some((nId) => state.provinces[nId]?.ownerId === '440'),
   )!;
@@ -323,13 +344,12 @@ test('Recruiting units and constructing buildings deduct treasury and MP correct
 });
 
 test('Attacking stronger Germany unprepared fails, Germany counter-attacks and captures Polish territory', () => {
-  let state = createNewGame('2026', '616', 'normal', 'pl');
+  let state = createNewGame('2026', '616', 'normal', 'pl', 'player', undefined, {
+    openingWarTargetId: '276',
+  });
   const initialPolArea = computeCountrySummaries(state)['616'].areaKm2;
   const initialGerArea = computeCountrySummaries(state)['276'].areaKm2;
 
-  const warRes = proposeDiplomacy(state, '276', 'war', 'pl');
-  assert.equal(warRes.error, undefined);
-  state = warRes.state;
   assert.ok(state.countries['616'].atWarWith.includes('276'));
 
   const polBorder = Object.values(state.provinces).find(
@@ -406,7 +426,7 @@ test('Bot Spectator Mode runs autonomous AI wars, diplomacy, and chronicle loggi
 });
 
 test('Random Events trigger every 3rd turn in Player Mode and resolve cleanly', () => {
-  let state = createNewGame('2026', '616', 'normal', 'pl', 'player');
+  let state = createNewGame('2026', '616', 'normal', 'pl', 'player', undefined, { quietCornerAlerts: false });
   state = executeTurn(state, 'pl'); // turn -> 2
   assert.equal(state.pendingEvent, null);
   state = executeTurn(state, 'pl'); // turn -> 3 -> triggers event
@@ -428,7 +448,9 @@ test('3-tier Auto Performance steps down cleanly Ultra -> Medium -> Light on low
 });
 
 test('Real-time advanceDay progresses daily clock, interpolates march progress, and preserves army sum', () => {
-  let state = createNewGame('2026', '616', 'normal', 'en', 'player');
+  let state = createNewGame('2026', '616', 'normal', 'en', 'player', undefined, {
+    openingWarTargetId: '440',
+  });
   assert.equal(state.simPaused, true);
   assert.equal(state.day, 1);
   const startTotalDays = state.totalDays;
@@ -543,7 +565,10 @@ test('Covert Black Ops, Nuclear Strikes, Orbital Shield Interception, and Space 
   assert.equal(spRes.error, undefined);
   state = spRes.state;
 
-  // Assemble Thermonuclear Warhead
+  // Withdraw from NPT & Assemble Thermonuclear Warhead
+  const nptRes = withdrawFromNpt(state, 'en');
+  assert.equal(nptRes.error, undefined);
+  state = nptRes.state;
   const whRes = buildThermonuclearWarhead(state);
   assert.equal(whRes.error, undefined);
   state = whRes.state;
@@ -692,7 +717,9 @@ test('Czechia 45k army decisively defeats Slovakia 20k army and captures territo
 });
 
 test('Automatic adjacent border reserve reinforcement transfers adjacent troops cleanly', () => {
-  let state = createNewGame('2026', '276', 'normal', 'en');
+  let state = createNewGame('2026', '276', 'normal', 'en', 'player', undefined, {
+    openingWarTargetId: '616',
+  });
   const gerBorder = Object.values(state.provinces).find(
     (p) => p.ownerId === '276' && p.neighbors.some((nId) => state.provinces[nId]?.ownerId === '616'),
   )!;
@@ -832,7 +859,7 @@ test('EXTREMELY EASY+ Emergency Comeback Protocol rescues player at war after se
 });
 
 test('Global Warming Index evolves dynamically and climate random events update target province & index', () => {
-  let state = createNewGame('2026', '616', 'normal', 'en');
+  let state = createNewGame('2026', '616', 'normal', 'en', 'player', undefined, { quietCornerAlerts: false });
   const baseWarming = state.globalWarmingIndex;
   assert.ok(baseWarming >= 20);
 
@@ -1254,4 +1281,153 @@ test('V4.0 Custom Nation, Budget Sliders, Province Actions, Ancient Faiths, Hist
   const plunderRes = plunderProvince(peaceRes.state, rusProv.id, 'en');
   assert.equal(plunderRes.error, undefined);
 });
+
+test('VERSION 6.0: Natural Earth 50m micro-states, Bering Strait, Panama links, and exact Poland km²', () => {
+  const map = buildWorldMapData();
+  const microStateIds = ['492', '020', '336', '674', '438', '470', '048', '462', '690'];
+  for (const id of microStateIds) {
+    assert.ok(map.countryMetas[id], `Micro-state ${id} missing from countryMetas`);
+    assert.ok(
+      map.provinces.some((p) => p.countryOrigId === id),
+      `Micro-state ${id} has no rendered province geometry`,
+    );
+  }
+
+  const state = createNewGame('2026', '616', 'normal', 'pl', 'player');
+  const sums = computeCountrySummaries(state);
+  assert.equal(sums['616']?.areaKm2, 312696, 'Poland area should equal exact 312,696 km²');
+
+  // Verify Bering Strait sea connection between Russia (643) & USA (840)
+  const rusProvs = Object.values(state.provinces).filter((p) => p.ownerId === '643');
+  const usaProvs = Object.values(state.provinces).filter((p) => p.ownerId === '840');
+  const hasBeringLink = rusProvs.some((rp) =>
+    rp.seaNeighbors.some((sn) => usaProvs.some((up) => up.id === sn)),
+  );
+  assert.ok(hasBeringLink, 'Russia & USA should have Bering Strait sea neighbor link');
+
+  // Verify Panama (591) sea link
+  const panamaProvs = Object.values(state.provinces).filter((p) => p.ownerId === '591');
+  assert.ok(
+    panamaProvs.some((p) => p.seaNeighbors.length > 0),
+    'Panama should have maritime seaNeighbors',
+  );
+});
+
+test('VERSION 6.0: Anno 900099 Hyper-Era, customStartYear override, and Hyper-Tech', () => {
+  let hyperState = createNewGame('900099', '616', 'normal', 'pl', 'player');
+  assert.equal(hyperState.year, 900099);
+  hyperState.countries['616'].treasury = 500;
+  hyperState.countries['616'].manpower = 100000;
+  hyperState.countries['616'].researchPoints = 9999;
+
+  // Recruit futuristic Hyper-Era units
+  const mechRecruit = recruitUnits(hyperState, '616_p0', 'orbital_mech', 1000);
+  assert.equal(mechRecruit.error, undefined);
+  hyperState = mechRecruit.state;
+  const lanceRecruit = recruitUnits(hyperState, '616_p0', 'antimatter_lance', 1000);
+  assert.equal(lanceRecruit.error, undefined);
+  hyperState = lanceRecruit.state;
+
+  // Unlock full tree path down to Tier 6 Hyper-Tech
+  hyperState = planTechTreePath(hyperState, 'mil_mechs_900099').state;
+  assert.ok(hyperState.countries['616'].unlockedTechs.includes('mil_mechs_900099'));
+  const techRes = researchTechNode(hyperState, 'eco_guilds');
+  assert.equal(techRes.error, undefined);
+
+  // Custom Scenario editable start year (-5000..999999)
+  const customYearState = createNewGame('1410', '616', 'normal', 'en', 'player', {
+    id: 'custom_yr',
+    name: 'Ancient Dawn',
+    baseScenarioId: '1410',
+    customStartYear: -3200,
+    provinceOwnerOverrides: {},
+    treasuryOverrides: {},
+    armyMultipliers: {},
+    wars: [],
+    alliances: [],
+    createdAt: Date.now(),
+  });
+  assert.equal(customYearState.year, -3200);
+});
+
+test('VERSION 6.0: National Laws, Multi-Line Combat, Military Parade, NATO toggle & Declare War on ALL', () => {
+  let state = createNewGame('2026', '616', 'normal', 'pl', 'player');
+  state.countries['616'].treasury = 400;
+
+  // Enact National Law & verify bonuses
+  const lawRes = setNationalLaw(state, 'economy', 'war_economy', 'pl');
+  assert.equal(lawRes.error, undefined);
+  state = lawRes.state;
+  assert.equal(state.countries['616'].laws?.economy, 'war_economy');
+  const lawBonuses = getNationalLawBonuses(state.countries['616'].laws);
+  assert.ok(lawBonuses.attackBonus > 0);
+  assert.ok(lawBonuses.upkeepMult < 1);
+
+  // Multi-line combat breakdown (1st line vs 2nd line)
+  const ml = computeMultiLineBreakdown(
+    { infantry: 4000, tanks: 2000, rocket_artillery: 1500, anti_air: 500 },
+    '2026',
+  );
+  assert.equal(ml.firstLineUnits, 6000);
+  assert.equal(ml.secondLineUnits, 2000);
+  assert.ok(ml.firstLinePower > 0 && ml.secondLineSupportPower > 0);
+
+  // Military Parade boosts stability & manpower and reduces war exhaustion
+  state.countries['616'].stability = 70;
+  state.countries['616'].warExhaustion = 20;
+  const paradeRes = holdMilitaryParade(state, 'pl');
+  assert.equal(paradeRes.error, undefined);
+  state = paradeRes.state;
+  assert.equal(state.countries['616'].stability, 78);
+  assert.equal(state.countries['616'].warExhaustion, 8);
+
+  // NATO Article 5 toggle works in every difficulty
+  state = toggleNatoArticle5(state, false);
+  assert.equal(state.natoArticle5Enabled, false);
+  state = toggleNatoArticle5(state, true);
+  assert.equal(state.natoArticle5Enabled, true);
+
+  // Declare War on ALL Countries
+  const warAllRes = declareWarOnAll(state, 'pl');
+  assert.equal(warAllRes.error, undefined);
+  assert.ok(warAllRes.warsDeclared > 50, 'Should declare war on dozens of active nations');
+  assert.equal(warAllRes.state.countries['616'].allies.length, 0);
+});
+
+test('VERSION 6.0: Community Mods Workshop moderation queue & safe 8-language loc()', () => {
+  const mods = BUILTIN_WORKSHOP_MODS.map((m) => ({ ...m }));
+  const sub = submitCustomModForApproval(mods, {
+    name: 'Hyper Poland Overhaul',
+    author: 'Mateusz',
+    category: 'overhaul',
+    description: 'Boosts economy and research',
+    payloadJson: '{"incomeBonusPct": 20, "researchBonusPct": 15}',
+    incomeBonusPct: 20,
+    researchBonusPct: 15,
+  });
+  assert.equal(sub.ok, true);
+  if (!sub.ok) return;
+  assert.equal(sub.created.status, 'pending_approval');
+
+  // Pending mods cannot affect gameplay bonuses until approved
+  assert.equal(getActiveModBonuses(sub.mods).incomeMult, 1);
+
+  const approved = moderateCommunityMod(sub.mods, sub.created.id, 'approve');
+  const toggled = toggleApprovedMod(approved, sub.created.id);
+  const bonuses = getActiveModBonuses(toggled);
+  assert.ok(bonuses.incomeMult > 1.19);
+  assert.ok(bonuses.researchMult > 1.14);
+
+  let state = createNewGame('2026', '616', 'normal', 'pl', 'player');
+  state = syncActiveMods(state, toggled);
+  assert.equal(state.activeMods?.length, toggled.length);
+
+  // Safe loc() across all 8 languages including optional keys
+  const partialDict = { en: 'World', pl: 'Świat', szl: 'Świat', csb: 'Swiat' };
+  const allLangs: Language[] = ['pl', 'en', 'szl', 'csb', 'de', 'uk', 'fr', 'es'];
+  for (const l of allLangs) {
+    assert.ok(loc(partialDict, l).length > 0, `loc() returned empty string for ${l}`);
+  }
+});
+
 

@@ -16,9 +16,13 @@ import {
   Layers,
   Map as MapIcon,
   Pause,
+  PencilLine,
+  PackagePlus,
   Plane,
   Play,
   Radiation,
+  Radio,
+  Satellite,
   Save,
   Settings,
   Shield,
@@ -67,7 +71,7 @@ function WeatherIcon({ weather }: { weather: WeatherKind }) {
   }
 }
 
-const SPEED_OPTIONS: SimSpeed[] = [1, 2, 3, 5];
+const SPEED_OPTIONS: SimSpeed[] = [1, 2, 3, 5, 10];
 const UI_MODE_ORDER: UiMode[] = ['very_easy', 'easy', 'hard', 'extended', 'ultra_realistic'];
 
 export function TopHudBar({
@@ -82,6 +86,10 @@ export function TopHudBar({
   fpsCap = 'unlimited',
   uiMode,
   mapOverlayMode = 'political',
+  brushSelectMode = false,
+  onToggleBrushSelect,
+  activeModsCount = 0,
+  onOpenModsWorkshop,
   autoPilotCountdownSec = null,
   onChangeMapOverlay,
   onChangeUiMode,
@@ -111,6 +119,10 @@ export function TopHudBar({
   fpsCap?: FpsCap;
   uiMode: UiMode;
   mapOverlayMode?: MapOverlayMode;
+  brushSelectMode?: boolean;
+  onToggleBrushSelect?: () => void;
+  activeModsCount?: number;
+  onOpenModsWorkshop?: () => void;
   autoPilotCountdownSec?: number | null;
   onChangeMapOverlay?: (mode: MapOverlayMode) => void;
   onChangeUiMode: (mode: UiMode) => void;
@@ -132,6 +144,13 @@ export function TopHudBar({
   const isSpectator = gameState.gameMode === 'bot_spectator';
   const playerCountry = !isSpectator ? gameState.countries[gameState.playerCountryId] : undefined;
   const summary = !isSpectator ? summaries[gameState.playerCountryId] : undefined;
+  const activeSatsCount = (gameState.activeSatellites ?? []).filter(
+    (s) => s.ownerCountryId === gameState.playerCountryId && s.expiresDay >= gameState.totalDays,
+  ).length;
+  const activeTechCount = playerCountry?.techQueue?.length ?? 0;
+  const activeOrdersCount = gameState.orders.filter(
+    (o) => o.countryId === gameState.playerCountryId,
+  ).length;
   const monthShort = (MONTHS[lang][gameState.monthIndex] ?? MONTHS.en[0]).slice(0, 3);
   const dayStr = String(gameState.day).padStart(2, '0');
   const seasonName = SEASON_NAMES[lang][gameState.season];
@@ -186,14 +205,27 @@ export function TopHudBar({
     { id: 'resources', label: `⛏️ ${t.mapModeResources}` },
     { id: 'diplomacy', label: `🤝 ${t.mapModeDiplomacy}` },
     { id: 'logistics', label: `🚆 ${t.logisticsView}` },
+    { id: 'war_intensity', label: `⚔️ ${t.mapModeWarIntensity}` },
   ];
+
+  const latestBreaking = gameState.breakingNews?.[0];
+  const breakingBadgeColor =
+    latestBreaking?.category === 'war'
+      ? 'bg-red-900/90 text-red-100 border-red-500/60'
+      : latestBreaking?.category === 'nuclear'
+      ? 'bg-orange-900/90 text-orange-100 border-orange-500/60'
+      : latestBreaking?.category === 'space'
+      ? 'bg-indigo-900/90 text-indigo-100 border-indigo-400/60'
+      : latestBreaking?.category === 'coup'
+      ? 'bg-purple-900/90 text-purple-100 border-purple-400/60'
+      : 'bg-[#1a1f2b] text-[#e5c46b] border-[#c8a24a]/50';
 
   return (
     <div className="pointer-events-auto relative z-30 hidden md:flex flex-col">
       {isSpectator && (
         <div
           data-testid="bot-spectator-banner"
-          className="flex flex-wrap items-center justify-between gap-2 px-4 py-1 border-b border-sky-400/40 bg-sky-950/95 text-xs"
+          className="flex flex-wrap items-center justify-between gap-2 px-4 py-1 border-b border-sky-400/40 bg-[#0d1929] text-xs"
         >
           <div className="flex items-center gap-2 text-sky-100 font-semibold">
             <Bot size={14} className="text-sky-300 shrink-0" />
@@ -205,7 +237,7 @@ export function TopHudBar({
         </div>
       )}
 
-      <header className="flex flex-nowrap items-center justify-between gap-1.5 px-2 py-1 border-b aoh-hud-bar overflow-hidden">
+      <header className="flex flex-nowrap items-center justify-between gap-1.5 px-2 py-1 border-b aoh-hud-bar overflow-hidden bg-[#0f1218]">
         {/* TOP-LEFT: Imperial Framed Flag + Commander XP + Conquest% + Telemetry */}
         <div className="flex items-center gap-2 min-w-0 shrink-0">
           {playerCountry && summary ? (
@@ -334,9 +366,9 @@ export function TopHudBar({
           )}
         </div>
 
-        {/* TOP-RIGHT: 8 Map Views + Warming + Smart Auto-Pilot + Clock + Uncapped FPS + Load/Save + Tools */}
-        <div className="flex flex-nowrap items-center gap-1 shrink-0 justify-end">
-          {/* 8-Mode Map Overlay Selector + Quick Thermal Toggle */}
+        {/* MIDDLE: Map Modes + Telemetry + Clock + Speed + FPS (never clips left panel or right dock) */}
+        <div className="flex-1 min-w-0 overflow-x-auto no-scrollbar flex flex-nowrap items-center gap-1 justify-start xl:justify-end">
+          {/* 9-Mode Map Overlay Selector + Quick Thermal Toggle */}
           {onChangeMapOverlay && (
             <div className="flex items-center gap-0.5 rounded-lg border border-slate-800 bg-slate-950/95 p-0.5">
               <Layers size={11} className="text-amber-400 ml-1 shrink-0" />
@@ -373,7 +405,7 @@ export function TopHudBar({
           <div
             data-testid="global-warming-index"
             title={`${t.globalWarmingLabel}: ${warming}/100`}
-            className={`inline-flex items-center gap-1 px-1.5 py-1 rounded border text-[10px] font-mono-num font-bold whitespace-nowrap ${warmingColor}`}
+            className={`hidden xl:inline-flex items-center gap-1 px-1.5 py-1 rounded border text-[10px] font-mono-num font-bold whitespace-nowrap ${warmingColor}`}
           >
             <Thermometer size={11} className="shrink-0" />
             <span>{warming}</span>
@@ -397,6 +429,62 @@ export function TopHudBar({
               <span className="hidden 2xl:inline">
                 {gameState.autoPilotEnabled ? t.autoPilotActive : t.autoPilotToggle}
               </span>
+            </button>
+          )}
+
+          {/* Active Action Timers & Brush Route Strip */}
+          {!isSpectator && (activeSatsCount > 0 || activeTechCount > 0 || activeOrdersCount > 0 || onToggleBrushSelect) && (
+            <div
+              data-testid="active-timers-strip"
+              className="hidden xl:inline-flex items-center gap-1 rounded-lg border border-slate-800 bg-slate-950/90 px-1.5 py-0.5 text-[9.5px] font-mono-num whitespace-nowrap"
+            >
+              {onToggleBrushSelect && (
+                <button
+                  type="button"
+                  data-testid="hud-brush-select-btn"
+                  onClick={onToggleBrushSelect}
+                  title={t.brushSelectBtn}
+                  className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded font-bold cursor-pointer ${
+                    brushSelectMode
+                      ? 'bg-amber-400 text-slate-950'
+                      : 'text-amber-300 hover:bg-slate-800'
+                  }`}
+                >
+                  <PencilLine size={10} />
+                  <span>{t.brushSelectBtn}</span>
+                </button>
+              )}
+              {activeSatsCount > 0 && (
+                <span className="inline-flex items-center gap-0.5 text-sky-300 font-bold pl-1 border-l border-slate-800">
+                  <Satellite size={10} />
+                  {activeSatsCount}
+                </span>
+              )}
+              {activeTechCount > 0 && (
+                <span className="inline-flex items-center gap-0.5 text-cyan-300 font-bold pl-1 border-l border-slate-800">
+                  <FlaskConical size={10} />
+                  {activeTechCount}
+                </span>
+              )}
+              {activeOrdersCount > 0 && (
+                <span className="inline-flex items-center gap-0.5 text-rose-300 font-bold pl-1 border-l border-slate-800">
+                  <Swords size={10} />
+                  {activeOrdersCount}
+                </span>
+              )}
+            </div>
+          )}
+
+          {onOpenModsWorkshop && (
+            <button
+              type="button"
+              data-testid="hud-mods-btn"
+              onClick={onOpenModsWorkshop}
+              title={t.modsWorkshopBtn}
+              className="hidden xl:inline-flex items-center gap-1 px-1.5 py-1 rounded-lg border border-cyan-500/40 bg-cyan-950/60 hover:border-cyan-400 text-[10px] font-bold text-cyan-200 cursor-pointer whitespace-nowrap"
+            >
+              <PackagePlus size={11} />
+              {activeModsCount > 0 && <span className="font-mono-num">{activeModsCount}</span>}
             </button>
           )}
 
@@ -495,7 +583,7 @@ export function TopHudBar({
           {/* Live Uncapped FPS Counter + Cap Readout */}
           <div
             data-testid="fps-counter"
-            className="flex items-center gap-1 px-1.5 py-1 rounded-lg border border-slate-800 bg-slate-950/90 text-[10px] font-mono-num font-bold text-emerald-400 whitespace-nowrap"
+            className="hidden xl:flex items-center gap-1 px-1.5 py-1 rounded-lg border border-slate-800 bg-slate-950/90 text-[10px] font-mono-num font-bold text-emerald-400 whitespace-nowrap"
           >
             <span ref={fpsDomRef}>60 FPS</span>
             <span className="text-[9px] text-cyan-300 border-l border-slate-800 pl-1">
@@ -505,7 +593,13 @@ export function TopHudBar({
               {tierLabel}
             </span>
           </div>
+        </div>
 
+        {/* PINNED RIGHT DOCK: Always-visible utility, Settings & Home icons (F11 / narrow resize safe) */}
+        <div
+          data-testid="hud-right-pinned-dock"
+          className="flex flex-nowrap items-center gap-1 shrink-0 pl-1 border-l border-slate-800/80"
+        >
           <button
             type="button"
             onClick={onOpenLeaderboard}
@@ -588,15 +682,39 @@ export function TopHudBar({
 
           <button
             type="button"
+            data-testid="hud-home-btn"
             onClick={onBackToMenu}
             title={t.backToMenu}
             aria-label={t.backToMenu}
-            className="p-1.5 rounded-lg border border-slate-800 bg-slate-950/90 hover:border-rose-400/50 text-slate-300 hover:text-white cursor-pointer"
+            className="p-1.5 rounded border border-[#c8a24a]/40 bg-[#141923] hover:border-rose-400/70 text-slate-200 hover:text-white cursor-pointer shrink-0"
           >
             <Home size={14} />
           </button>
         </div>
       </header>
+
+      {/* Top Breaking News Ticker Strip */}
+      <div
+        data-testid="breaking-news-ticker"
+        className="flex items-center justify-between gap-3 px-3 py-0.5 bg-[#0b0e14] border-b border-[#c8a24a]/35 text-[10.5px] leading-tight overflow-hidden"
+      >
+        <div className="flex items-center gap-2 min-w-0">
+          <span
+            className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-sm border text-[9px] font-mono-num font-extrabold uppercase tracking-wider shrink-0 ${breakingBadgeColor}`}
+          >
+            <Radio size={9} />
+            {latestBreaking ? latestBreaking.category.toUpperCase() : 'WIRE'}
+          </span>
+          <span className="truncate font-semibold text-slate-200">
+            {latestBreaking ? latestBreaking.headline : t.breakingNewsStandby}
+          </span>
+        </div>
+        {latestBreaking && (
+          <span className="text-[9.5px] font-mono-num text-[#c8a24a] shrink-0">
+            {`${String(latestBreaking.monthIndex + 1).padStart(2, '0')}/${latestBreaking.year}`}
+          </span>
+        )}
+      </div>
     </div>
   );
 }

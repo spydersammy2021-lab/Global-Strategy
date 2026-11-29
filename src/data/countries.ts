@@ -257,6 +257,15 @@ const EXTRA_METADATA: Record<string, { pl: string; alpha2: string; areaKm2: numb
   '010_amundsen': { pl: 'Sektor Amundsen-Scott (Biegun)', alpha2: 'AQ', areaKm2: 3900000, popM: 0.002, army: 2600 },
   '010_vostok': { pl: 'Sektor Wostok (Antarktyda)', alpha2: 'AQ', areaKm2: 4100000, popM: 0.002, army: 2400 },
   '010_concordia': { pl: 'Sektor Concordia (Antarktyda)', alpha2: 'AQ', areaKm2: 3800000, popM: 0.002, army: 2200 },
+  '492': { pl: 'Monako', alpha2: 'MC', areaKm2: 2, popM: 0.039, army: 300 },
+  '020': { pl: 'Andora', alpha2: 'AD', areaKm2: 468, popM: 0.08, army: 500 },
+  '336': { pl: 'Watykan', alpha2: 'VA', areaKm2: 1, popM: 0.001, army: 150 },
+  '674': { pl: 'San Marino', alpha2: 'SM', areaKm2: 61, popM: 0.034, army: 350 },
+  '438': { pl: 'Liechtenstein', alpha2: 'LI', areaKm2: 160, popM: 0.04, army: 250 },
+  '470': { pl: 'Malta', alpha2: 'MT', areaKm2: 316, popM: 0.54, army: 2000 },
+  '048': { pl: 'Bahrajn', alpha2: 'BH', areaKm2: 786, popM: 1.5, army: 18000 },
+  '462': { pl: 'Malediwy', alpha2: 'MV', areaKm2: 298, popM: 0.52, army: 3000 },
+  '690': { pl: 'Seszele', alpha2: 'SC', areaKm2: 459, popM: 0.12, army: 700 },
 };
 
 const PALETTE = [
@@ -302,7 +311,7 @@ export function getCountryMeta(rawId: string, rawEnglishName: string): CountryMe
   };
 }
 
-// Strategic sea lanes linking key coastal/island countries so UK, Japan, USA, Australia, Indonesia, etc. are fully playable
+// Strategic sea lanes linking key coastal/island countries so UK, Japan, USA, Australia, Indonesia, Bering Strait & Panama are fully playable
 export const SEA_LANE_PAIRS: Array<[string, string]> = [
   ['826', '250'], // UK - France
   ['826', '372'], // UK - Ireland
@@ -328,9 +337,27 @@ export const SEA_LANE_PAIRS: Array<[string, string]> = [
   ['036', '554'], // Australia - New Zealand
   ['840', '192'], // USA - Cuba
   ['840', '076'], // USA - Brazil
+  ['840', '554'], // USA - New Zealand (Pacific lane)
+  ['643', '840'], // Russia - USA (Bering Strait!)
+  ['591', '170'], // Panama Canal - Colombia
+  ['591', '188'], // Panama Canal - Costa Rica
+  ['591', '192'], // Panama Canal - Cuba (Caribbean Sea)
+  ['591', '840'], // Panama Canal - USA (Panama Canal Shipping)
+  ['591', '218'], // Panama Canal - Ecuador (Pacific Ocean)
   ['620', '076'], // Portugal - Brazil
   ['356', '144'], // India - Sri Lanka
   ['356', '682'], // India - Saudi Arabia
+  ['462', '356'], // Maldives - India
+  ['690', '404'], // Seychelles - Kenya
+  ['048', '682'], // Bahrain - Saudi Arabia
+  ['048', '634'], // Bahrain - Qatar
+  ['470', '380'], // Malta - Italy
+  ['470', '788'], // Malta - Tunisia
+  ['492', '250'], // Monaco - France
+  ['336', '380'], // Vatican - Italy
+  ['674', '380'], // San Marino - Italy
+  ['020', '724'], // Andorra - Spain
+  ['438', '756'], // Liechtenstein - Switzerland
   ['818', '682'], // Egypt - Saudi Arabia
   ['352', '578'], // Iceland - Norway
   ['352', '304'], // Iceland - Greenland

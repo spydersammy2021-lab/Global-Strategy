@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { FolderOpen, Save, Trash2, X } from 'lucide-react';
 import { deleteGameSlot, loadSavesForAccount, saveGameSlot } from '../game/account';
 import { computeCountrySummaries } from '../game/combat';
+import { createUniqueId } from '../game/id';
 import { glassClass } from '../game/performance';
 import type { BlocksAccount, EffectiveTier, GameState, SaveSlot } from '../game/types';
 import type { Translations } from '../i18n/translations';
@@ -43,7 +44,7 @@ export function SaveLoadModal({
     const label = saveLabel.trim() || `${countryName} · ${currentState.year} (T${currentState.turn})`;
 
     const slot: SaveSlot = {
-      id: `save_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      id: createUniqueId('save'),
       accountId: account.id,
       label,
       scenarioId: currentState.scenarioId,
