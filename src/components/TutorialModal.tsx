@@ -50,7 +50,7 @@ export function TutorialModal({
       <div className={`w-full max-w-2xl rounded-2xl border overflow-hidden ${glassClass(effectiveTier)}`}>
         <div className="flex items-center justify-between px-6 py-4 border-b border-slate-800/80 bg-slate-950/60">
           <h2 id="tutorial-title" className="font-display text-base font-bold text-white">
-            {t.tutorial} — VERSION 8.1 | Blocks™
+            {t.tutorial} — VERSION 8.2 | Blocks™
           </h2>
           <button
             type="button"

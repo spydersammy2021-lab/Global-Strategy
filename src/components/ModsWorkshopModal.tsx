@@ -97,7 +97,7 @@ export function ModsWorkshopModal({
             <PackagePlus size={18} className="text-amber-400" />
             <div>
               <h2 className="font-display text-base sm:text-lg font-extrabold text-white">
-                {lang === 'pl' ? 'Warsztat Modów Społeczności (V8.1)' : 'Community Mods Workshop (V8.1)'}
+                {lang === 'pl' ? 'Warsztat Modów Społeczności (V8.2)' : 'Community Mods Workshop (V8.2)'}
               </h2>
               <p className="text-[11px] text-slate-400">
                 {approvedMods.filter((m) => m.enabled).length} Active · {pendingMods.length} Pending Creator Approval

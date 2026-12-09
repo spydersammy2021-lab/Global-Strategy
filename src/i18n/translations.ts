@@ -951,7 +951,7 @@ export interface Translations {
 export const TRANSLATIONS: Record<Language, Translations> = {
   en: {
     ecosystemSubtitle: 'Blocks™ Ecosystem • Official Software',
-    publicBeta: 'VERSION 8.1 · IMPERIAL EDITION',
+    publicBeta: 'VERSION 8.2 · IMPERIAL EDITION',
     developedBy: 'Developed by Blocks™ (Mateusz Bednorz) • Copyright © 2026 Blocks™. All rights reserved.',
     splashContinue: 'Click or press Enter to continue',
     gameModeLabel: 'Game Mode',
@@ -1133,7 +1133,7 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     defeatTitle: 'NATION DEFEATED',
     defeatSubtitle: 'All of your provinces have fallen to rival powers.',
     playAgain: 'New Campaign',
-    tutorialTitle: 'Commander Tutorial — Global Strategy: IMPERIAL EDITION (VERSION 8.1)',
+    tutorialTitle: 'Commander Tutorial — Global Strategy: IMPERIAL EDITION (VERSION 8.2)',
     tutorialDisclaimer: 'Notice: All PLN values shown in the treasury, budget, and global market are purely fictional virtual game currency and are not real money.',
     tutorialSteps: [
       {
@@ -1271,7 +1271,7 @@ export const TRANSLATIONS: Record<Language, Translations> = {
   },
   pl: {
     ecosystemSubtitle: 'Blocks™ Ecosystem • Official Software',
-    publicBeta: 'WERSJA 8.1 · EDYCJA IMPERIALNA',
+    publicBeta: 'WERSJA 8.2 · EDYCJA IMPERIALNA',
     developedBy: 'Developed by Blocks™ (Mateusz Bednorz) • Copyright © 2026 Blocks™. All rights reserved.',
     splashContinue: 'Kliknij lub naciśnij Enter, aby wejść',
     gameModeLabel: 'Tryb Rozgrywki',
@@ -1453,7 +1453,7 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     defeatTitle: 'PAŃSTWO ZOSTAŁO PODBITĘ',
     defeatSubtitle: 'Utraciłeś wszystkie swoje prowincje na rzecz wrogich mocarstw.',
     playAgain: 'Nowa Kampania',
-    tutorialTitle: 'Samouczek Dowódcy — Global Strategy: EDYCJA IMPERIALNA (WERSJA 8.1)',
+    tutorialTitle: 'Samouczek Dowódcy — Global Strategy: EDYCJA IMPERIALNA (WERSJA 8.2)',
     tutorialDisclaimer: 'Informacja: Wszystkie złote (PLN) widoczne w skarbcu, budżecie i na rynku światowym są wyłącznie fikcyjną walutą wirtualną służącą do rozgrywki i nie są prawdziwymi pieniędzmi.',
     tutorialSteps: [
       {
@@ -1591,7 +1591,7 @@ export const TRANSLATIONS: Record<Language, Translations> = {
   },
   szl: {
     ecosystemSubtitle: 'Blocks™ Ecosystem • Official Software',
-    publicBeta: 'WERSYJO 8.1 · IMPERIALNO',
+    publicBeta: 'WERSYJO 8.2 · IMPERIALNO',
     developedBy: 'Developed by Blocks™ (Mateusz Bednorz) • Copyright © 2026 Blocks™. All rights reserved.',
     splashContinue: 'Kliknij abo naćiś Enter, coby wlyźć',
     gameModeLabel: 'Tryb Gry',
@@ -1773,7 +1773,7 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     defeatTitle: 'PAŃSTWO PRZEGRAŁO',
     defeatSubtitle: 'Straciyłeś wszyjske prowincyje na rzecz wrogōw.',
     playAgain: 'Nowo Kampanijo',
-    tutorialTitle: 'Samōuczek Dowōdcy — Global Strategy: EDYCYJO IMPERIALNO (WERSYJO 8.1)',
+    tutorialTitle: 'Samōuczek Dowōdcy — Global Strategy: EDYCYJO IMPERIALNO (WERSYJO 8.2)',
     tutorialDisclaimer: 'Informacyjo: Wszyjske złoté (PLN) widoczne w skarbniku sōm ino wirtualnōm walutōm do gry i niy sōm prowdywymi piniyndzami.',
     tutorialSteps: [
       { title: '1. Czas Rzeczywisty i Pauza (1x–5x)', body: 'Steruj wojskym na żywo z aktywnōm pauzōm (Spacyjo).' },
@@ -1899,7 +1899,7 @@ export const TRANSLATIONS: Record<Language, Translations> = {
   },
   csb: {
     ecosystemSubtitle: 'Blocks™ Ecosystem • Official Software',
-    publicBeta: 'WERSJÔ 8.1 · IMPERIALNÔ',
+    publicBeta: 'WERSJÔ 8.2 · IMPERIALNÔ',
     developedBy: 'Developed by Blocks™ (Mateusz Bednorz) • Copyright © 2026 Blocks™. All rights reserved.',
     splashContinue: 'Klëkni abò wcësni Enter, żebë weńc',
     gameModeLabel: 'Trib Grë',
@@ -2081,7 +2081,7 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     defeatTitle: 'PAŃSTWÒ PÒDBITÉ',
     defeatSubtitle: 'Stracëłes wszëtczé prowincëje.',
     playAgain: 'Nowô Kampania',
-    tutorialTitle: 'Ùczbòwnik — Global Strategy: IMPERIALNÔ (WERSJÔ 8.1)',
+    tutorialTitle: 'Ùczbòwnik — Global Strategy: IMPERIALNÔ (WERSJÔ 8.2)',
     tutorialDisclaimer: 'Wëdowiédzô: Wszëtczé złoté (PLN) w grze są blós wirtualną walutą i nie są prôwdzëwima piniãdzama.',
     tutorialSteps: [
       { title: '1. Czas Rzeczëwisti i Pauza (1x–5x)', body: 'Rządzë wòjskã na żëwò z aktywną pauzą.' },
@@ -2213,7 +2213,7 @@ export const TRANSLATIONS: Record<Language, Translations> = {
 
 TRANSLATIONS.de = {
   ...TRANSLATIONS.en,
-  publicBeta: 'VERSION 8.1 · IMPERIAL EDITION',
+  publicBeta: 'VERSION 8.2 · IMPERIAL EDITION',
   splashContinue: 'Klicken oder Enter drücken',
   gameModeLabel: 'Spielmodus',
   playerModeLabel: 'Spieler-Kampagne',
@@ -2256,7 +2256,7 @@ TRANSLATIONS.de = {
 
 TRANSLATIONS.uk = {
   ...TRANSLATIONS.en,
-  publicBeta: 'ВЕРСІЯ 8.1 · ІМПЕРСЬКЕ ВИДАННЯ',
+  publicBeta: 'ВЕРСІЯ 8.2 · ІМПЕРСЬКЕ ВИДАННЯ',
   splashContinue: 'Натисніть або Enter, щоб увійти',
   gameModeLabel: 'Режим гри',
   playerModeLabel: 'Кампанія гравця',
@@ -2299,7 +2299,7 @@ TRANSLATIONS.uk = {
 
 TRANSLATIONS.fr = {
   ...TRANSLATIONS.en,
-  publicBeta: 'VERSION 8.1 · ÉDITION IMPÉRIALE',
+  publicBeta: 'VERSION 8.2 · ÉDITION IMPÉRIALE',
   splashContinue: 'Cliquez ou appuyez sur Entrée',
   gameModeLabel: 'Mode de jeu',
   playerModeLabel: 'Campagne Joueur',
@@ -2342,7 +2342,7 @@ TRANSLATIONS.fr = {
 
 TRANSLATIONS.es = {
   ...TRANSLATIONS.en,
-  publicBeta: 'VERSIÓN 8.1 · EDICIÓN IMPERIAL',
+  publicBeta: 'VERSIÓN 8.2 · EDICIÓN IMPERIAL',
   splashContinue: 'Haz clic o pulsa Enter para continuar',
   gameModeLabel: 'Modo de juego',
   playerModeLabel: 'Campaña del Jugador',

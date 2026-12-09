@@ -277,6 +277,46 @@ export function getUralProjectX(): number {
   return projectLonLat(URAL_LON, 56)?.[0] ?? 1530;
 }
 
+export function cloneWorldMapData(src: WorldMapData): WorldMapData {
+  const provinces: ProvinceGeometry[] = src.provinces.map((p) => ({
+    ...p,
+    centroid: [p.centroid[0], p.centroid[1]],
+    rings: p.rings.map((ring) => ring.map(([x, y]) => [x, y] as Point)),
+  }));
+  const provinceById: Record<string, ProvinceGeometry> = {};
+  for (const p of provinces) provinceById[p.id] = p;
+  const neighbors: Record<string, string[]> = {};
+  for (const [k, v] of Object.entries(src.neighbors)) {
+    neighbors[k] = [...v];
+  }
+  const seaNeighbors: Record<string, string[]> = {};
+  for (const [k, v] of Object.entries(src.seaNeighbors)) {
+    seaNeighbors[k] = [...v];
+  }
+  const countryMetas: Record<string, CountryMeta> = {};
+  for (const [k, m] of Object.entries(src.countryMetas)) {
+    countryMetas[k] = {
+      ...m,
+      name: { ...m.name },
+      flag: { ...m.flag, colors: [...m.flag.colors] },
+      provinceNames: m.provinceNames ? [...m.provinceNames] : undefined,
+    };
+  }
+  const antarcticaRings = src.antarcticaRings.map((ring) => ring.map(([x, y]) => [x, y] as Point));
+  return {
+    provinces,
+    provinceById,
+    neighbors,
+    seaNeighbors,
+    countryMetas,
+    antarcticaRings,
+  };
+}
+
+export function createIsolatedWorldMapData(): WorldMapData {
+  return cloneWorldMapData(buildWorldMapData());
+}
+
 export function buildWorldMapData(): WorldMapData {
   if (cachedWorldMap) return cachedWorldMap;
 
@@ -518,6 +558,88 @@ export function buildWorldMapData(): WorldMapData {
             centroid: cr.centroid,
             areaShare: cr.area / sumArea,
             isCoastal: true,
+          });
+        }
+        continue;
+      }
+    }
+
+    // Special exact geographic 6-region partitioning for Belarus ('112': Minsk, Brest, Grodno, Vitebsk, Gomel, Mogilev)
+    if (rawId === '112') {
+      const blrSpecs = [
+        { name: 'Mińsk', capitalCity: 'Minsk', lon: 27.56, lat: 53.9 },
+        { name: 'Brześć', lon: 23.7, lat: 52.1 },
+        { name: 'Grodno', lon: 23.83, lat: 53.68 },
+        { name: 'Witebsk', lon: 30.2, lat: 55.19 },
+        { name: 'Homel', lon: 30.98, lat: 52.43 },
+        { name: 'Mohylew', lon: 30.34, lat: 53.91 },
+      ];
+      const blrCenter = projection([27.95, 53.7]) ?? [1370, 290];
+      const blrSeeds: Point[] = blrSpecs.map((s) => {
+        const pt = projection([s.lon, s.lat]);
+        let cand: Point = pt ? [pt[0], pt[1]] : [blrCenter[0], blrCenter[1]];
+        if (!validRings.some((r) => pointInRing(cand, r))) {
+          for (let step = 1; step <= 16; step++) {
+            const t = step * 0.06;
+            const probe: Point = [
+              cand[0] + (blrCenter[0] - cand[0]) * t,
+              cand[1] + (blrCenter[1] - cand[1]) * t,
+            ];
+            if (validRings.some((r) => pointInRing(probe, r))) {
+              cand = probe;
+              break;
+            }
+          }
+        }
+        return cand;
+      });
+      const blrCells: Array<{ idx: number; rings: Point[][]; area: number; centroid: Point }> = [];
+      for (let sIdx = 0; sIdx < blrSeeds.length; sIdx++) {
+        const seedA = blrSeeds[sIdx];
+        const clippedRings: Point[][] = [];
+        for (const ring of validRings) {
+          let current = ring;
+          for (let j = 0; j < blrSeeds.length; j++) {
+            if (j === sIdx) continue;
+            current = clipRingByBisector(current, seedA, blrSeeds[j]);
+            if (current.length < 3) break;
+          }
+          if (current.length >= 3 && polygonArea(current) > 0.02) {
+            clippedRings.push(current);
+          }
+        }
+        if (clippedRings.length > 0) {
+          const area = clippedRings.reduce((acc, r) => acc + polygonArea(r), 0);
+          let mainR = clippedRings[0];
+          let maxRA = 0;
+          for (const r of clippedRings) {
+            const a = polygonArea(r);
+            if (a > maxRA) {
+              maxRA = a;
+              mainR = r;
+            }
+          }
+          blrCells.push({
+            idx: sIdx,
+            rings: clippedRings,
+            area,
+            centroid: ringCentroid(mainR),
+          });
+        }
+      }
+      if (blrCells.length === blrSpecs.length) {
+        const sumArea = blrCells.reduce((acc, cr) => acc + cr.area, 0) || 1;
+        for (const cr of blrCells) {
+          const spec = blrSpecs[cr.idx];
+          provinces.push({
+            id: `112_p${cr.idx}`,
+            countryOrigId: '112',
+            name: spec.name,
+            capitalCity: spec.capitalCity,
+            rings: cr.rings,
+            centroid: cr.centroid,
+            areaShare: cr.area / sumArea,
+            isCoastal: false,
           });
         }
         continue;

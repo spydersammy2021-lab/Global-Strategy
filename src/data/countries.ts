@@ -73,7 +73,7 @@ export const CORE_COUNTRIES: CountryMeta[] = [
   c('440', 'LT', 'Litwa', 'Lithuania', 65300, 2.8, '#D97706', { type: 'h3', colors: ['#FACC15', '#15803D', '#DC2626'] }, 22000, ['Auksztota', 'Żmudź'], 'Litwa', 'Lëtewskô', 1.15),
   c('428', 'LV', 'Łotwa', 'Latvia', 64589, 1.9, '#9F1239', { type: 'h3', colors: ['#9F1239', '#FFFFFF', '#9F1239'] }, 17000, ['Liwonia', 'Kurlandia'], 'Łotwa', 'Łotewskô', 1.1),
   c('233', 'EE', 'Estonia', 'Estonia', 45339, 1.4, '#2563EB', { type: 'h3', colors: ['#2563EB', '#111827', '#FFFFFF'] }, 8500, ['Estonia Północna', 'Estonia Południowa'], 'Estōnijo', 'Estoniô', 1.2),
-  c('112', 'BY', 'Białoruś', 'Belarus', 207600, 9.2, '#15803D', { type: 'h2', colors: ['#DC2626', '#16A34A'] }, 62000, ['Mińsk', 'Grodno', 'Brześć'], 'Biołoruś', 'Biôłorëskô', 0.85),
+  c('112', 'BY', 'Białoruś', 'Belarus', 207600, 9.2, '#15803D', { type: 'h2', colors: ['#DC2626', '#16A34A'] }, 62000, ['Mińsk', 'Brześć', 'Grodno', 'Witebsk', 'Homel', 'Mohylew'], 'Biołoruś', 'Biôłorëskô', 0.85),
   c('804', 'UA', 'Ukraina', 'Ukraine', 603628, 36.7, '#EAB308', { type: 'h2', colors: ['#2563EB', '#FACC15'] }, 420000, ['Kijów', 'Lwów', 'Odessa', 'Charków', 'Dnipro'], 'Ukraina', 'Ùkrajina', 0.95),
   c('643', 'RU', 'Rosja', 'Russia', 17098242, 144.2, '#166534', { type: 'h3', colors: ['#FFFFFF', '#1D4ED8', '#DC2626'] }, 350000, ['Moskwa', 'Petersburg', 'Wołga', 'Ural', 'Syberia', 'Daleki Wschód'], 'Rusyjo', 'Ruskô', 1.5),
 

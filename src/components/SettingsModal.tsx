@@ -107,7 +107,7 @@ export function SettingsModal({
       <div className={`w-full max-w-lg rounded-2xl border shadow-2xl overflow-hidden ${glassClass(effectiveTier)}`}>
         <div className="flex items-center justify-between px-6 py-4 border-b border-slate-800/80 bg-slate-950/60">
           <h2 id="settings-title" className="font-display text-base font-bold text-white">
-            {t.settings} — VERSION 8.1
+            {t.settings} — VERSION 8.2
           </h2>
           <button
             type="button"

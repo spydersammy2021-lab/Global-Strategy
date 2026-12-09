@@ -127,7 +127,7 @@ export function PeaceConferenceModal({
                 <span>War Reparations</span>
                 <span className="font-mono-num text-[10px]">10 pts</span>
               </div>
-              <div className="text-[10.5px] text-slate-300 mt-0.5">Seize treasury transfer immediately</div>
+              <div className="text-[10.5px] text-slate-300 mt-0.5">Seize indemnity + 5-year (60 mo) reparations</div>
             </button>
 
             <button

@@ -539,7 +539,7 @@ export function WorldMapCanvas({
     }
     return { x: WORLD_WIDTH * 0.5, y: WORLD_HEIGHT * 0.45, zoom: 1.0 };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [state.scenarioId, state.playerCountryId, state.gameMode]);
+  }, [state.gameId, state.scenarioId, state.playerCountryId, state.gameMode]);
 
   const camRef = useRef<Camera>(initialCam);
   const hoveredIdRef = useRef<string | null>(null);
@@ -999,17 +999,29 @@ export function WorldMapCanvas({
         return;
       }
 
-      // Compute fast map static fingerprint (invalidated only when camera, overlay, season, language, tier, or province ownership/thermal changes)
+      const isNoOceans =
+        st.scenarioId === 'no_oceans' ||
+        (st.activeMods ?? []).some((m) => m.status === 'approved' && m.enabled && m.mapPreset === 'no_oceans');
+
+      // Compute fast map static fingerprint (invalidated cleanly on campaign, scenario, scale, continent model, overlay, ownership, or thermal change)
       let staticHash = 17;
       for (let i = 0; i < provList.length; i++) {
         const ps = st.provinces[provList[i].id];
         if (!ps) continue;
-        staticHash = (staticHash * 31 + ps.ownerId.charCodeAt(0) + (ps.ownerId.charCodeAt(1) || 0) * 7 + (overlay === 'thermal' ? Math.round(ps.temperatureC ?? 14) : 0)) | 0;
+        const oId = ps.ownerId;
+        for (let k = 0; k < oId.length; k++) {
+          staticHash = (staticHash * 31 + oId.charCodeAt(k)) | 0;
+        }
+        const ownerCol = st.countries[oId]?.color ?? '';
+        staticHash = (staticHash * 13 + (ownerCol.charCodeAt(1) || 0) + (ownerCol.charCodeAt(3) || 0) * 3 + ps.neighbors.length + (ps.isCapital ? 7 : 0)) | 0;
+        if (overlay === 'thermal') {
+          staticHash = (staticHash * 31 + Math.round(ps.temperatureC ?? 14)) | 0;
+        }
       }
       if (overlay === 'war_intensity') {
         staticHash = (staticHash * 31 + st.totalDays) | 0;
       }
-      const staticKey = `${canvas.width}x${canvas.height}|${cam.x.toFixed(2)},${cam.y.toFixed(2)},${cam.zoom.toFixed(4)}|${overlay}|${st.season}|${activeTier}|${langRef.current}|${st.scenarioId}|${staticHash}`;
+      const staticKey = `${canvas.width}x${canvas.height}|${cam.x.toFixed(2)},${cam.y.toFixed(2)},${cam.zoom.toFixed(4)}|${overlay}|${st.season}|${activeTier}|${langRef.current}|${st.gameId ?? ''}|${st.scenarioId}|${st.continentModelId ?? ''}|${st.provinceScaleMode ?? ''}|${isNoOceans ? 1 : 0}|${staticHash}`;
 
       if (!staticCacheCanvasRef.current && typeof document !== 'undefined') {
         staticCacheCanvasRef.current = document.createElement('canvas');
@@ -1027,7 +1039,7 @@ export function WorldMapCanvas({
           sCtx.save();
           sCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-          // 1. Cartographic Deep-Navy Bathymetry Ocean (#070f1d -> #10243d)
+          // 1. Cartographic Deep-Navy Bathymetry Ocean OR Drained Seabed (No Oceans)
           const oceanGrad = sCtx.createRadialGradient(
             width * 0.5,
             height * 0.45,
@@ -1036,9 +1048,15 @@ export function WorldMapCanvas({
             height * 0.5,
             Math.max(width, height) * 0.78,
           );
-          oceanGrad.addColorStop(0, overlay === 'thermal' ? '#091426' : '#10243d');
-          oceanGrad.addColorStop(0.68, '#081426');
-          oceanGrad.addColorStop(1, '#050a14');
+          if (isNoOceans) {
+            oceanGrad.addColorStop(0, '#2a2620');
+            oceanGrad.addColorStop(0.68, '#1b1915');
+            oceanGrad.addColorStop(1, '#100f0d');
+          } else {
+            oceanGrad.addColorStop(0, overlay === 'thermal' ? '#091426' : '#10243d');
+            oceanGrad.addColorStop(0.68, '#081426');
+            oceanGrad.addColorStop(1, '#050a14');
+          }
           sCtx.fillStyle = oceanGrad;
           sCtx.fillRect(0, 0, width, height);
 
@@ -1047,7 +1065,7 @@ export function WorldMapCanvas({
           sCtx.translate(-cam.x, -cam.y);
 
           // Subtle Bronze Meridian Graticule Grid (Viewport-clamped)
-          sCtx.strokeStyle = 'rgba(200, 162, 74, 0.06)';
+          sCtx.strokeStyle = isNoOceans ? 'rgba(200, 162, 74, 0.1)' : 'rgba(200, 162, 74, 0.06)';
           sCtx.lineWidth = 0.9 / baseScale;
           sCtx.beginPath();
           const gxStart = Math.max(0, Math.floor(viewMinX / 200) * 200);
@@ -1065,39 +1083,44 @@ export function WorldMapCanvas({
           sCtx.stroke();
 
           if (cachedPaths.antarcticaPath && viewMaxY > WORLD_HEIGHT * 0.78) {
-            sCtx.fillStyle = overlay === 'thermal' ? '#1E3A8A' : '#131d30';
+            sCtx.fillStyle = overlay === 'thermal' ? '#1E3A8A' : isNoOceans ? '#26231d' : '#131d30';
             sCtx.fill(cachedPaths.antarcticaPath);
           }
 
-          // 1b. Bathymetric Single-Language Ocean & Major Sea Labels
-          for (const wLbl of projectedWaterLabels) {
-            if (wLbl.kind === 'sea' && cam.zoom < 1.25) continue;
-            if (wLbl.kind === 'ocean' && cam.zoom > 4.2) continue;
-            if (!inView(wLbl.wx, wLbl.wy)) continue;
-            const wFont =
-              wLbl.kind === 'ocean'
-                ? Math.max(5.5, 13.5 / Math.pow(cam.zoom, 0.74))
-                : Math.max(3.0, 7.8 / Math.pow(cam.zoom, 0.78));
-            sCtx.save();
-            sCtx.font =
-              wLbl.kind === 'ocean'
-                ? `italic 700 ${wFont}px "Cinzel", "Plus Jakarta Sans", sans-serif`
-                : `italic 600 ${wFont}px "Plus Jakarta Sans", sans-serif`;
-            sCtx.textAlign = 'center';
-            sCtx.textBaseline = 'middle';
-            sCtx.fillStyle =
-              wLbl.kind === 'ocean' ? 'rgba(148, 197, 232, 0.25)' : 'rgba(186, 230, 253, 0.32)';
-            sCtx.fillText(loc(wLbl.label, langRef.current), wLbl.wx, wLbl.wy);
-            sCtx.restore();
+          // 1b. Bathymetric Single-Language Ocean & Major Sea Labels (hidden in No Oceans)
+          if (!isNoOceans) {
+            for (const wLbl of projectedWaterLabels) {
+              if (wLbl.kind === 'sea' && cam.zoom < 1.25) continue;
+              if (wLbl.kind === 'ocean' && cam.zoom > 4.2) continue;
+              if (!inView(wLbl.wx, wLbl.wy)) continue;
+              const wFont =
+                wLbl.kind === 'ocean'
+                  ? Math.max(5.5, 13.5 / Math.pow(cam.zoom, 0.74))
+                  : Math.max(3.0, 7.8 / Math.pow(cam.zoom, 0.78));
+              sCtx.save();
+              sCtx.font =
+                wLbl.kind === 'ocean'
+                  ? `italic 700 ${wFont}px "Cinzel", "Plus Jakarta Sans", sans-serif`
+                  : `italic 600 ${wFont}px "Plus Jakarta Sans", sans-serif`;
+              sCtx.textAlign = 'center';
+              sCtx.textBaseline = 'middle';
+              sCtx.fillStyle =
+                wLbl.kind === 'ocean' ? 'rgba(148, 197, 232, 0.25)' : 'rgba(186, 230, 253, 0.32)';
+              sCtx.fillText(loc(wLbl.label, langRef.current), wLbl.wx, wLbl.wy);
+              sCtx.restore();
+            }
           }
 
-          // 2. Static Sea Lanes / Naval Corridors
-          if (cam.zoom >= 1.4 || overlay === 'logistics') {
+          // 2. Static Sea Lanes / Drained Land-Bridge Corridors
+          if (isNoOceans || cam.zoom >= 1.4 || overlay === 'logistics') {
             sCtx.save();
-            sCtx.setLineDash([6 / baseScale, 6 / baseScale]);
-            sCtx.strokeStyle =
-              overlay === 'logistics' ? 'rgba(56, 189, 248, 0.45)' : 'rgba(56, 189, 248, 0.2)';
-            sCtx.lineWidth = (overlay === 'logistics' ? 1.3 : 0.9) / baseScale;
+            sCtx.setLineDash(isNoOceans ? [8 / baseScale, 4 / baseScale] : [6 / baseScale, 6 / baseScale]);
+            sCtx.strokeStyle = isNoOceans
+              ? 'rgba(200, 162, 74, 0.34)'
+              : overlay === 'logistics'
+              ? 'rgba(56, 189, 248, 0.45)'
+              : 'rgba(56, 189, 248, 0.2)';
+            sCtx.lineWidth = (isNoOceans ? 1.8 : overlay === 'logistics' ? 1.3 : 0.9) / baseScale;
             sCtx.beginPath();
             for (const p of Object.values(st.provinces)) {
               if (!inView(p.centroid[0], p.centroid[1])) continue;
@@ -1496,6 +1519,16 @@ export function WorldMapCanvas({
         }
         return false;
       };
+      const liftAbovePlaced = (x1: number, y1: number, x2: number, y2: number, gap: number): number => {
+        let shift = 0;
+        for (const b of placedBoxes) {
+          if (x1 < b.x2 && x2 > b.x1 && y1 < b.y2 && y2 > b.y1) {
+            const needed = y2 - b.y1 + gap;
+            if (needed > shift) shift = needed;
+          }
+        }
+        return shift;
+      };
 
       const countryCenters: Record<
         string,
@@ -1635,6 +1668,21 @@ export function WorldMapCanvas({
 
           if (prov.isCapital) {
             const r = Math.max(1.4, 4.3 / baseScale);
+            const baseStarY = cy - 3.6 / baseScale;
+            const starShift = liftAbovePlaced(
+              cx - r * 1.15,
+              baseStarY - r * 1.15,
+              cx + r * 1.15,
+              baseStarY + r * 1.15,
+              1.8 / baseScale,
+            );
+            const starY = baseStarY - starShift;
+            placedBoxes.push({
+              x1: cx - r * 1.1,
+              y1: starY - r * 1.1,
+              x2: cx + r * 1.1,
+              y2: starY + r * 1.1,
+            });
             ctx.save();
             ctx.fillStyle = '#FACC15';
             ctx.strokeStyle = '#050914';
@@ -1644,9 +1692,9 @@ export function WorldMapCanvas({
               const outerAngle = (k * 2 * Math.PI) / 5 - Math.PI / 2;
               const innerAngle = outerAngle + Math.PI / 5;
               const ox = cx + Math.cos(outerAngle) * r;
-              const oy = cy - 3.6 / baseScale + Math.sin(outerAngle) * r;
+              const oy = starY + Math.sin(outerAngle) * r;
               const ix = cx + Math.cos(innerAngle) * (r * 0.46);
-              const iy = cy - 3.6 / baseScale + Math.sin(innerAngle) * (r * 0.46);
+              const iy = starY + Math.sin(innerAngle) * (r * 0.46);
               if (k === 0) ctx.moveTo(ox, oy);
               else ctx.lineTo(ox, oy);
               ctx.lineTo(ix, iy);
@@ -1662,7 +1710,7 @@ export function WorldMapCanvas({
               const capTxt = `👑 ${prov.capitalCity}`;
               const cw = ctx.measureText(capTxt).width;
               const ch = fontSize * 1.05;
-              const capY = cy - 9.2 / baseScale;
+              const capY = starY - r - ch * 0.65;
               const cx1 = cx - cw * 0.5;
               const cy1 = capY - ch * 0.5;
               const isOwnCap = prov.ownerId === st.playerCountryId;
@@ -1678,6 +1726,15 @@ export function WorldMapCanvas({
             ctx.restore();
           } else if (prov.isRegionalCapital) {
             const sr = Math.max(1.2, 3.3 / baseScale);
+            const baseRegStarY = cy - 3.2 / baseScale;
+            const regShift = liftAbovePlaced(
+              cx - sr * 1.15,
+              baseRegStarY - sr * 1.15,
+              cx + sr * 1.15,
+              baseRegStarY + sr * 1.15,
+              1.6 / baseScale,
+            );
+            const regStarY = baseRegStarY - regShift;
             ctx.save();
             ctx.fillStyle = '#38BDF8';
             ctx.strokeStyle = '#050914';
@@ -1687,9 +1744,9 @@ export function WorldMapCanvas({
               const outerAngle = (k * 2 * Math.PI) / 5 - Math.PI / 2;
               const innerAngle = outerAngle + Math.PI / 5;
               const ox = cx + Math.cos(outerAngle) * sr;
-              const oy = cy - 3.2 / baseScale + Math.sin(outerAngle) * sr;
+              const oy = regStarY + Math.sin(outerAngle) * sr;
               const ix = cx + Math.cos(innerAngle) * (sr * 0.45);
-              const iy = cy - 3.2 / baseScale + Math.sin(innerAngle) * (sr * 0.45);
+              const iy = regStarY + Math.sin(innerAngle) * (sr * 0.45);
               if (k === 0) ctx.moveTo(ox, oy);
               else ctx.lineTo(ox, oy);
               ctx.lineTo(ix, iy);
@@ -1704,7 +1761,7 @@ export function WorldMapCanvas({
               const regLbl = `★ ${prov.capitalCity}`;
               const rw = ctx.measureText(regLbl).width;
               const rh = fontSize * 0.95;
-              const ry = cy - 8.0 / baseScale;
+              const ry = regStarY - sr - rh * 0.65;
               if (prov.id === selId || !overlapsPlaced(cx - rw * 0.5, ry - rh * 0.5, cx + rw * 0.5, ry + rh * 0.5)) {
                 placedBoxes.push({ x1: cx - rw * 0.5, y1: ry - rh * 0.5, x2: cx + rw * 0.5, y2: ry + rh * 0.5 });
                 ctx.lineWidth = Math.max(0.5, 1.5 / baseScale);

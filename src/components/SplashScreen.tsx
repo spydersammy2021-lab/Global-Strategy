@@ -30,7 +30,7 @@ export function SplashScreen({
       <div className="relative z-10 w-full max-w-xl rounded-xl border-2 border-[#c8a24a]/65 bg-[#0f1218] p-8 sm:p-10 shadow-[0_24px_70px_rgba(0,0,0,0.95),inset_0_1px_0_rgba(200,162,74,0.25)] flex flex-col items-center text-center gap-6">
         <div className="inline-flex items-center gap-2 px-3 py-1 rounded border border-[#c8a24a]/65 bg-[#161c28] text-[11px] font-mono-num font-extrabold tracking-widest text-[#e4c271]">
           <Sparkles size={13} />
-          <span>VERSION 8.1 · BLOCKS™ GRAND STRATEGY</span>
+          <span>VERSION 8.2 · BLOCKS™ GRAND STRATEGY</span>
         </div>
 
         <GlobalStrategyTitleLockup />

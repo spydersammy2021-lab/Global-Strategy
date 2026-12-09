@@ -149,7 +149,7 @@ export function GlobalStrategyTitleLockup() {
           GLOBAL STRATEGY
         </h1>
         <div className="text-[10px] font-mono-num font-bold tracking-[0.2em] text-amber-300 mt-1.5">
-          VERSION 8.1 · IMPERIAL EDITION
+          VERSION 8.2 · IMPERIAL EDITION
         </div>
       </div>
     </div>

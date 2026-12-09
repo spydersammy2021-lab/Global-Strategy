@@ -11,6 +11,7 @@ import {
   getUnionInviteChancePct,
   getWarAllTargetLabel,
   inviteToUnion,
+  issueArmyOrder,
   launchCosmicMegaBomb,
   launchOrbitalMeteorStrike,
   massBuildCountry,
@@ -18,6 +19,7 @@ import {
   proposeDiplomacy,
   rallyAllArmiesToProvince,
   requestRomanianConvoy,
+  resolvePeaceConference,
   secedeFromUnion,
   tradeMarketResource,
   upgradeEverythingCountry,
@@ -325,3 +327,149 @@ test('V8.1 Coup Black Op, World Conquest guaranteed offense+defense win, and bat
   const stepped = advanceDays(s, 3, 'en');
   assert.equal(stepped.totalDays, s.totalDays + 3);
 });
+
+test('V8.2 Belarus 6-province independence, CSTO restraint vs Ukraine war, and 1939 historical USSR transfer', () => {
+  const s2026 = createNewGame('2026', '616', 'normal', 'en', 'player', undefined, {
+    peacefulStartEnabled: false,
+  });
+  const blrProvs = Object.values(s2026.provinces).filter((p) => p.originalCountryId === '112');
+  assert.equal(blrProvs.length, 6, 'Belarus must have 6 independent provinces');
+  for (const prov of blrProvs) {
+    assert.equal(prov.ownerId, '112', `Belarus province ${prov.id} must be owned by 112, not Russia`);
+  }
+  assert.equal(s2026.provinces['112_p0']?.name, 'Mińsk');
+  assert.equal(s2026.provinces['112_p0']?.capitalCity, 'Minsk');
+  assert.equal(s2026.provinces['112_p1']?.name, 'Brześć');
+  assert.equal(s2026.provinces['112_p2']?.name, 'Grodno');
+  assert.equal(s2026.provinces['112_p3']?.name, 'Witebsk');
+  assert.equal(s2026.provinces['112_p4']?.name, 'Homel');
+  assert.equal(s2026.provinces['112_p5']?.name, 'Mohylew');
+
+  // Russia is tied down in war with Ukraine in 2026, so attacking Belarus declares war on Belarus ONLY
+  assert.ok(s2026.countries['643'].atWarWith.includes('804'));
+  const warRes = proposeDiplomacy(s2026, '112', 'war', 'en');
+  assert.equal(warRes.error, undefined);
+  assert.ok(warRes.state.countries['616'].atWarWith.includes('112'));
+  assert.equal(warRes.state.countries['616'].atWarWith.includes('643'), false);
+  assert.equal(
+    (warRes.state.breakingNews ?? []).some((b) => b.headline.includes('Article 5') && b.headline.includes('Belarus')),
+    false,
+  );
+
+  // Also test marching directly from a bordering Polish province into Belarus
+  const sMarch = createNewGame('2026', '616', 'normal', 'en', 'player', undefined, {
+    peacefulStartEnabled: false,
+  });
+  const polBorder = Object.values(sMarch.provinces).find(
+    (p) => p.ownerId === '616' && p.neighbors.some((n) => sMarch.provinces[n]?.ownerId === '112'),
+  );
+  assert.ok(polBorder, 'Poland must share a land border with Belarus');
+  const blrTargetId = polBorder.neighbors.find((n) => sMarch.provinces[n]?.ownerId === '112')!;
+  const marchRes = issueArmyOrder(sMarch, polBorder.id, blrTargetId, { infantry: 500 });
+  assert.equal(marchRes.error, undefined);
+  assert.ok(marchRes.state.countries['616'].atWarWith.includes('112'));
+  assert.equal(marchRes.state.countries['616'].atWarWith.includes('643'), false);
+
+  // 1939 historical scenario transfers Belarus into USSR ('643')
+  const s1939 = createNewGame('1939', '616', 'normal', 'en');
+  const blrIn1939 = Object.values(s1939.provinces).filter((p) => p.originalCountryId === '112');
+  assert.equal(blrIn1939.length, 6);
+  for (const prov of blrIn1939) {
+    assert.equal(prov.ownerId, '643');
+  }
+});
+
+test('V8.2 Isolated scenario world generation prevents leaked seaNeighbors, land bridges, and shared state', () => {
+  const pw = createNewGame('planetary_worlds', '616', 'normal', 'en');
+  const noOceans = createNewGame('no_oceans', '616', 'normal', 'en');
+  const s1939 = createNewGame('1939', '616', 'normal', 'en');
+  const s2026 = createNewGame('2026', '616', 'normal', 'en');
+
+  const ids = new Set([pw.gameId, noOceans.gameId, s1939.gameId, s2026.gameId]);
+  assert.equal(ids.size, 4, 'Every campaign must have a unique gameId');
+
+  // Planetary orbital seaNeighbors must NOT leak into 1939 or 2026
+  const earthCapPw = Object.values(pw.provinces).find((p) => p.ownerId === '616' && p.isCapital)!;
+  const marsCapPw = Object.values(pw.provinces).find((p) => p.ownerId === '643' && p.isCapital)!;
+  assert.ok(earthCapPw.seaNeighbors.includes(marsCapPw.id));
+  assert.equal(s1939.provinces[earthCapPw.id].seaNeighbors.includes(marsCapPw.id), false);
+  assert.equal(s2026.provinces[earthCapPw.id].seaNeighbors.includes(marsCapPw.id), false);
+
+  // no_oceans drained seabed converts seaNeighbors into land neighbors, and must NOT leak back into 2026
+  const seaBridgeProv = Object.values(s2026.provinces).find(
+    (p) => p.seaNeighbors.some((sn) => !p.neighbors.includes(sn)),
+  );
+  assert.ok(seaBridgeProv, 'At least one coastal province must have sea-only neighbors in 2026');
+  const seaOnlyId = seaBridgeProv.seaNeighbors.find((sn) => !seaBridgeProv.neighbors.includes(sn))!;
+  assert.ok(noOceans.provinces[seaBridgeProv.id].neighbors.includes(seaOnlyId));
+  assert.equal(s2026.provinces[seaBridgeProv.id].neighbors.includes(seaOnlyId), false);
+
+  // 1939 ownership changes must NOT leak into 2026
+  assert.equal(s1939.provinces['112_p0'].ownerId, '643');
+  assert.equal(s1939.provinces['804_p0'].ownerId, '643');
+  assert.equal(s2026.provinces['112_p0'].ownerId, '112');
+  assert.equal(s2026.provinces['804_p0'].ownerId, '804');
+});
+
+test('V8.2 Peace Conference enforces 60-month (5-year) recurring war reparations on monthly rollover', () => {
+  const base = createNewGame('2026', '616', 'normal', 'en', 'player', undefined, {
+    peacefulStartEnabled: false,
+  });
+  const war = proposeDiplomacy(base, '112', 'war', 'en');
+  assert.equal(war.error, undefined);
+
+  // Ensure high player score so treaty is accepted cleanly
+  const strongState = {
+    ...war.state,
+    countries: {
+      ...war.state.countries,
+      '616': {
+        ...war.state.countries['616'],
+        treasury: 1000,
+        diplomacyPoints: 5,
+      },
+      '112': {
+        ...war.state.countries['112'],
+        treasury: 200,
+      },
+    },
+  };
+
+  const peace = resolvePeaceConference(
+    strongState,
+    {
+      enemyId: '112',
+      demandedProvinceIds: [],
+      warReparations: true,
+      demilitarize: false,
+      forceVassalize: false,
+    },
+    'en',
+  );
+  assert.equal(peace.error, undefined);
+  assert.equal(peace.state.countries['616'].atWarWith.includes('112'), false);
+  const pact = (peace.state.peaceReparations ?? []).find(
+    (p) => p.payerId === '112' && p.receiverId === '616',
+  );
+  assert.ok(pact, '60-month reparation pact must be created');
+  assert.equal(pact.turnsLeft, 60);
+
+  // Give Belarus healthy treasury so full monthly payment transfers cleanly across month boundary
+  const preMonth = {
+    ...peace.state,
+    countries: {
+      ...peace.state.countries,
+      '112': {
+        ...peace.state.countries['112'],
+        treasury: 500,
+      },
+    },
+  };
+  const nextMonth = executeTurn(preMonth, 'en');
+  const nextPact = (nextMonth.peaceReparations ?? []).find(
+    (p) => p.payerId === '112' && p.receiverId === '616',
+  );
+  assert.ok(nextPact);
+  assert.equal(nextPact.turnsLeft, 59);
+});
+

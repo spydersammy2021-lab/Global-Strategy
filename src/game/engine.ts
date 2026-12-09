@@ -40,7 +40,7 @@ import {
   splitUnitsByRatio,
   subtractUnits,
 } from './combat';
-import { buildWorldMapData, projectLonLat } from './mapGen';
+import { createIsolatedWorldMapData, projectLonLat } from './mapGen';
 import { clampSandboxAreaKm2, formatAreaKm2 } from './format';
 import { getActiveModBonuses } from './mods';
 import { loc } from '../i18n/translations';
@@ -237,10 +237,44 @@ function triggerArticle5AndBreakPacts(
   if (!natoActive && !hardcore) return;
 
   const calledAllies: string[] = [];
+  const calledCstoAllies: string[] = [];
   for (const allyId of def.allies) {
     if (allyId === aggressorId || allyId === defenderId) continue;
     const ally = countries[allyId];
     if (!ally || ally.eliminated) continue;
+
+    // Separate bilateral CSTO (Russia <-> Belarus) from NATO Article 5 so attacking Belarus
+    // never blindly drags Russia in when Russia is already tied down at war or constrained.
+    const isCstoPair =
+      (defenderId === '112' && allyId === '643') || (defenderId === '643' && allyId === '112');
+    if (isCstoPair) {
+      const cstoCanIntervene =
+        !state.peacefulStartEnabled &&
+        ally.atWarWith.length === 0 &&
+        ally.stability >= 75 &&
+        (ally.truceWith?.[aggressorId] ?? 0) === 0;
+      if (!cstoCanIntervene) {
+        chronicle.unshift({
+          id: createUniqueId(`chr_csto_hold_${state.totalDays}`),
+          turn: state.turn,
+          day: state.day,
+          year: state.year,
+          monthIndex: state.monthIndex,
+          type: 'event',
+          title: lang === 'pl' ? 'Wstrzemięźliwość OUBZ (CSTO)' : 'CSTO Pact Held Back',
+          detail:
+            lang === 'pl'
+              ? `${ally.displayName} nie otwiera nowego frontu po ataku na ${def.displayName}.`
+              : `${ally.displayName} declined automatic CSTO escalation over ${def.displayName}.`,
+          countryIds: [allyId, defenderId],
+        });
+        continue;
+      }
+      calledCstoAllies.push(ally.displayName);
+    } else {
+      calledAllies.push(ally.displayName);
+    }
+
     if (!ally.atWarWith.includes(aggressorId)) {
       ally.atWarWith = [...ally.atWarWith, aggressorId];
     }
@@ -255,7 +289,6 @@ function triggerArticle5AndBreakPacts(
     const nextNapAgg = { ...agg.nonAggressionWith };
     delete nextNapAgg[allyId];
     agg.nonAggressionWith = nextNapAgg;
-    calledAllies.push(ally.displayName);
   }
 
   if (calledAllies.length > 0) {
@@ -279,6 +312,32 @@ function triggerArticle5AndBreakPacts(
       monthIndex: state.monthIndex,
       type: 'war',
       title: lang === 'pl' ? 'Sojusz Art. 5 Aktywowany' : 'Article 5 Collective Defense',
+      detail: msg,
+      countryIds: [aggressorId, defenderId],
+    });
+  }
+
+  if (calledCstoAllies.length > 0) {
+    const now = Date.now();
+    const msg =
+      lang === 'pl'
+        ? `Pakt OUBZ (CSTO)! ${calledCstoAllies.join(', ')} wsparł militarnie ${def.displayName}!`
+        : `CSTO Mutual Defense! ${calledCstoAllies.join(', ')} intervened to defend ${def.displayName}!`;
+    notifications.unshift({
+      id: createUniqueId('notif_csto'),
+      type: 'war',
+      title: lang === 'pl' ? 'Pakt OUBZ (CSTO)' : 'CSTO Mutual Defense Pact',
+      message: msg,
+      createdAt: now,
+    });
+    chronicle.unshift({
+      id: createUniqueId(`chr_csto_${state.totalDays}`),
+      turn: state.turn,
+      day: state.day,
+      year: state.year,
+      monthIndex: state.monthIndex,
+      type: 'war',
+      title: lang === 'pl' ? 'Interwencja OUBZ (CSTO)' : 'CSTO Defensive Pact',
       detail: msg,
       countryIds: [aggressorId, defenderId],
     });
@@ -551,7 +610,7 @@ export function createNewGame(
   const quietCornerAlerts = v4Options?.quietCornerAlerts ?? true;
   const openingWarTargetId = v4Options?.openingWarTargetId;
 
-  const mapData = buildWorldMapData();
+  const mapData = createIsolatedWorldMapData();
   const scenario = SCENARIOS[scenarioId];
   const resolvedStartYear =
     customScenario?.customStartYear !== undefined
@@ -975,8 +1034,8 @@ export function createNewGame(
       resource: demo.resource,
       buildings: isCapital ? ['barracks'] : [],
       units,
-      neighbors: mapData.neighbors[geom.id] ?? [],
-      seaNeighbors: mapData.seaNeighbors[geom.id] ?? [],
+      neighbors: [...(mapData.neighbors[geom.id] ?? [])],
+      seaNeighbors: [...(mapData.seaNeighbors[geom.id] ?? [])],
       centroid: geom.centroid,
       isCapital,
       assimilated: true,
@@ -1177,6 +1236,7 @@ export function createNewGame(
     gameMode === 'player' && (difficulty === 'auto_pilot' || difficulty === 'world_conquest');
 
   let initialState: GameState = {
+    gameId: createUniqueId('game'),
     gameMode,
     scenarioId,
     difficulty,
@@ -1247,6 +1307,7 @@ export function createNewGame(
     orbitalExplosions: [],
     provinceBattleHeat: {},
     romaniaConvoyUsed: false,
+    peaceReparations: [],
     timelapseSnapshots: [
       {
         totalDays: 1,
@@ -4183,6 +4244,25 @@ export function advanceDay(prevState: GameState, lang: Language = 'en'): GameSta
       }
     }
 
+    // Monthly 5-year (60 mo) peace war reparations transfer
+    if ((state.peaceReparations?.length ?? 0) > 0) {
+      const nextReps = [];
+      for (const pact of state.peaceReparations!) {
+        const payer = state.countries[pact.payerId];
+        const receiver = state.countries[pact.receiverId];
+        if (!payer || !receiver || payer.eliminated || receiver.eliminated || payer.atWarWith.includes(receiver.id)) {
+          continue;
+        }
+        const paid = Math.min(payer.treasury, pact.amountPerTurn);
+        payer.treasury = Math.max(0, Number((payer.treasury - paid).toFixed(1)));
+        receiver.treasury = Number((receiver.treasury + paid).toFixed(1));
+        if (pact.turnsLeft > 1) {
+          nextReps.push({ ...pact, turnsLeft: pact.turnsLeft - 1 });
+        }
+      }
+      state.peaceReparations = nextReps;
+    }
+
     // Commodity price drift
     for (const key of Object.keys(state.globalMarket.prices) as CommodityId[]) {
       const wave = Math.sin(state.turn * 1.3 + key.length * 2.1);
@@ -4916,6 +4996,18 @@ export function resolvePeaceConference(
     vassalOf: draft.forceVassalize ? player.id : enemy.vassalOf,
   };
 
+  const nextReps = [...(state.peaceReparations ?? [])].filter(
+    (r) => !(r.payerId === enemy.id && r.receiverId === player.id),
+  );
+  if (draft.warReparations) {
+    nextReps.push({
+      payerId: enemy.id,
+      receiverId: player.id,
+      amountPerTurn: Math.max(2, Number((2.5 + draft.demandedProvinceIds.length * 0.8).toFixed(1))),
+      turnsLeft: 60,
+    });
+  }
+
   const now = Date.now();
   return {
     state: grantCommanderXp(
@@ -4923,6 +5015,7 @@ export function resolvePeaceConference(
         ...state,
         provinces: nextProvs,
         countries: nextCountries,
+        peaceReparations: nextReps,
         breakingNews: pushBreakingNews(
           state.breakingNews,
           'peace',

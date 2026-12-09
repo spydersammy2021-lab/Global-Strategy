@@ -1763,6 +1763,7 @@ export default function App() {
           {/* Full-Bleed Edge-to-Edge AoH3 World Map Viewport */}
           <div className="relative flex-1 min-h-0 overflow-hidden">
             <WorldMapCanvas
+              key={gameState.gameId ?? `${gameState.scenarioId}_${gameState.playerCountryId}`}
               state={gameState}
               lang={lang}
               selectedProvinceId={selectedProvinceId}

@@ -780,7 +780,15 @@ export interface OrbitalExplosionVisual {
   createdAt: number;
 }
 
+export interface PeaceReparationPact {
+  payerId: string;
+  receiverId: string;
+  amountPerTurn: number;
+  turnsLeft: number;
+}
+
 export interface GameState {
+  gameId?: string;
   gameMode: GameMode;
   scenarioId: ScenarioId;
   difficulty: DifficultyId;
@@ -832,6 +840,7 @@ export interface GameState {
   orbitalExplosions?: OrbitalExplosionVisual[];
   provinceBattleHeat?: Record<string, number>;
   romaniaConvoyUsed?: boolean;
+  peaceReparations?: PeaceReparationPact[];
   timelapseSnapshots: TimelapseFrame[];
   chronicle: ChronicleEntry[];
   pendingEvent: PendingRandomEvent | null;
